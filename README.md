@@ -1,52 +1,187 @@
 # Spark Pulse Client
 
-One page for trying whatever a DGX Spark cluster run by [Spark Pulse](https://github.com/kharkevich-engineering-lab/spark-pulse)
-is serving: chat, pictures or video. It asks Spark Pulse what is running and shows the form for that kind; with several
-runs on different nodes it offers a button for each.
+A one-page web client for a GPU cluster run by [Spark Pulse](https://github.com/kharkevich-engineering-lab/spark-pulse).
+It asks Spark Pulse what is running, shows the right form for it (chat, pictures or video), and lets you start another
+model from a list of what the cluster can actually run, without opening the Spark Pulse console.
 
-Deployed at `http://192.168.200.217:8090/` (the `claude-ops` VM). No sign-in: anyone on the network can use it and
-delete what it keeps.
+It was built for a pair of NVIDIA DGX Spark (GB10) machines, but nothing in it is specific to that hardware: it talks to
+Spark Pulse's REST API and to the OpenAI-compatible API of whatever engine a run starts.
+
+- One HTML file and one Python file. No build step, no dependencies beyond the Python standard library, no web fonts,
+  no calls to the internet: it works on an isolated network.
+- Runs as a single small container next to Spark Pulse, or as `python3 server.py` anywhere that can reach the cluster.
 
 ## What it does
 
-- **Chat:** streamed answers, thinking folded away, tokens and speed under each answer, optional system prompt, picture and "thinking off".
-- **Pictures:** `/v1/images/generations` and `/v1/images/edits`; size, steps, guidance, seed, several in a row.
-- **Video:** `/v1/videos` jobs (create, poll, fetch) with a list that survives closing the tab, settings measured per model,
-  and progress: the server's own percentage where it reports one (SGLang Diffusion), otherwise the step counter in the
-  engine's log read through Spark Pulse (vLLM-Omni), with the stage in words.
-- **Models tab:** Spark Pulse's recipes that can run on the cluster, with where each one's weights are. A recipe whose
-  weights are on no node, or not on the node Spark Pulse itself runs on, is shown greyed with the reason. Start stops
-  what holds the node first, and says so before doing it.
-- **Kept media:** finished clips and pictures are stored by the server (an engine forgets its clips when another model
-  replaces it); at most 400 files or 10 GiB, oldest pruned.
+### Follows what is running
 
-## Files
+The strip under the title shows every run Spark Pulse reports, one plate per run, with a lamp:
+
+| Lamp | Meaning |
+|---|---|
+| green | the run is serving |
+| pulsing amber | it is pulling its image, starting, or waiting for readiness |
+| red | it failed |
+
+Each plate names the run, what it serves and the nodes it occupies. Pick one, and the first tab becomes the form for
+its kind: **Chat**, **Pictures** or **Video**. With runs on different nodes at the same time (say, a chat model on one
+node and a picture model on the other) there is a plate for each, and you switch between them. The strip is read again
+every ten seconds, so a model started or stopped elsewhere shows up by itself.
+
+### Chat
+
+- Streamed answers through `/v1/chat/completions`.
+- A model's thinking (`reasoning_content`) is folded under **Thinking**, apart from the answer.
+- Under each answer: tokens, total time, time to the first token, tokens per second, prompt size.
+- System prompt, maximum tokens, **Thinking off** (sends `chat_template_kwargs: {enable_thinking: false}`), and a
+  picture attached to the message for models that read images.
+- **Stop** ends an answer in the middle; **Clear** starts a new conversation. Enter sends, Shift+Enter makes a new line.
+
+### Pictures
+
+- Text to picture through `/v1/images/generations`; editing a picture you upload through `/v1/images/edits`.
+- Size, steps, guidance and seed; empty fields are left to the server, except the seed, which is new for every picture
+  (both engines tested here repeat the same picture when no seed is sent).
+- Several pictures in a row, each with its own time and seed shown under it.
+
+### Video
+
+- Text to video and picture to video through the OpenAI-style asynchronous API: `POST /v1/videos` creates a job, the
+  page polls `GET /v1/videos/{id}`, then fetches `/v1/videos/{id}/content`.
+- **Jobs survive closing the tab.** They are listed in the browser; open the page again and finished clips are there.
+- **Measured settings per model.** For models it knows, the form is filled with settings that were measured on a GB10
+  and says how long a clip took (see the table below). Every field can be changed.
+- **Progress.** A clip takes from a minute to half an hour, so the page shows how far it is:
+  - the percentage the server reports, where it reports one (SGLang Diffusion does);
+  - otherwise the step counter from the engine's own log, read through Spark Pulse (vLLM-Omni reports 0 in its API but
+    logs every step); this works while one clip is being made at a time, which is how these engines work anyway;
+  - otherwise a bar that follows the expected time, and says so.
+- **Stage in words:** preparing, step 12 of 40, assembling the clip (the part after the last step, which took about two
+  minutes on the larger models and does not move any percentage), waiting for its turn.
+
+Measured settings shipped with the page:
+
+| Model | Settings it fills in | Measured |
+|---|---|---|
+| LTX-2.5 | 1280x704, 5 seconds | about 70 s with sound; 10 s of video in about 160 s |
+| Wan 2.2 TI2V-5B | 1280x704, 3 seconds, 20 steps | about 3 minutes (6 to 7 at the full 50 steps) |
+| Wan 2.2 T2V/I2V-A14B on SGLang Diffusion | 832x480, 81 frames at 16 per second, 40 steps | about 29 minutes |
+| Wan 2.2 T2V-A14B on vLLM-Omni | 832x480, 5 seconds, 40 steps | about 51 minutes (vLLM-Omni makes 24 frames a second) |
+
+### Kept clips and pictures
+
+An engine keeps its clips only while it runs; replace the model and they are gone. So the server keeps every finished
+clip and picture in a folder of its own (a Docker volume in the container setup), with what made it: model, settings,
+prompt, time taken. They are listed under **Kept clips and pictures**, playable after the model that made them is long
+gone, with **Save** and **Delete** (two clicks). The oldest are removed past a limit you set (400 files or 10 GiB by
+default).
+
+### Models tab: start another model
+
+A table of Spark Pulse's recipes that can run on this cluster, filtered by kind and searchable, with where each one
+would run:
+
+- **Whole cluster** for a recipe that needs two or more nodes.
+- **A node to choose** for a one-node recipe, offering only the nodes that hold its weights.
+- **Greyed out with the reason** when it cannot start: the weights are on no node, or (with Spark Pulse versions
+  before node-held models) not on the node Spark Pulse itself runs on.
+
+Where the weights are is asked of Spark Pulse (`/api/models/{id}/presence`), not guessed.
+
+**Start** stops what holds the chosen nodes first. Since each node serves one model on its port, the first click only
+changes the button to *Stop (that run) and start*; the second does it. The page then waits for the stop, starts the
+recipe, shows its progress, and switches to it when it is serving.
+
+### Settings tab
+
+Spark Pulse's address, the nodes whose model API the page may reach, the port models are started on, and the limits on
+kept media. Saved on the server and used at once, without a restart, for everyone who opens the page. **Back to
+defaults** returns to the values in `.env`.
+
+## Install
+
+You need Docker with Compose, or Python 3.10 or newer, on a machine that can reach Spark Pulse and the nodes.
+
+```bash
+git clone https://github.com/xphileby/spark-pulse-client.git
+cd spark-pulse-client
+cp .env.example .env        # then set PULSE and NODES to your cluster
+docker compose up -d        # the page is on http://<this machine>:8090/
+```
+
+Without Docker:
+
+```bash
+cp .env.example .env
+set -a; . ./.env; set +a
+KEEP=./kept python3 server.py
+```
+
+To put it on another machine over SSH: `./deploy.sh <ssh-host>`. It runs the server's self-check, copies the files
+(with your `.env`) to `~/spark-pulse-client` there, and restarts the container. Kept media lives in a Docker volume and
+is not touched.
+
+### Settings
+
+| Variable | Default | What it is |
+|---|---|---|
+| `PULSE` | `http://127.0.0.1:8100` | Spark Pulse's address |
+| `NODES` | `127.0.0.1` | addresses of the nodes whose model API the page may reach, comma-separated |
+| `MODEL_PORT` | `8000` | the port a model is started on from the Models tab |
+| `KEEP_FILES` | `400` | kept media: the oldest go past this many files |
+| `KEEP_GB` | `10` | ... or past this many GiB |
+| `PORT` | `8090` | the page's own port, read at start only |
+| `KEEP` | `/data` | where kept media and saved settings are stored |
+
+The first five can be changed on the Settings tab; what is saved there wins over `.env` until **Back to defaults**.
+
+## Security
+
+There is no sign-in. Anyone who can open the page can chat with the models, start and stop runs on the cluster, delete
+kept media and change the settings. Spark Pulse itself has no sign-in either unless you turned its authentication on.
+Keep it on a network you trust, or put it behind a reverse proxy that asks for a password.
+
+What the server lets through is deliberately narrow:
+
+- to Spark Pulse: reading runs, recipes, nodes, run logs and where a model's weights are; starting a recipe; stopping
+  one run. Nothing else in its API (settings, downloads, deleting models) is reachable through the page;
+- to the nodes: only `/v1/...` on the nodes listed in the settings;
+- kept media names are checked against a strict pattern, so a request cannot reach outside the folder.
+
+## Compatibility
+
+| Needs | Tested with |
+|---|---|
+| Spark Pulse with `serves` on recipes and runs | Spark Pulse 2.8 with the image and video kinds, and its `next` branch |
+| Chat: an OpenAI-compatible `/v1/chat/completions` with streaming | vLLM, TensorFold |
+| Pictures: `/v1/images/generations` and `/v1/images/edits` | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
+| Video: `/v1/videos` jobs | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
+| Browser | current Chrome and Edge; the page uses no framework |
+
+## How it is built
 
 | File | What it is |
 |---|---|
 | `index.html` | the whole page: markup, style and script, no build step |
-| `DESIGN.md` | how the page looks and why; change the rule there before changing the page against it |
-| `server.py` | Python standard library only: serves the page, passes requests to the nodes and to Spark Pulse (read-only), stores kept media |
-| `compose.yaml` | runs `server.py` in `python:3.13-alpine` on port 8090 with a volume for kept media |
-| `.env` | the default settings |
-| `deploy.sh` | copies the files to the serving machine and restarts the container |
+| `server.py` | serves the page, passes requests through to Spark Pulse and the nodes (so the browser needs no CORS), keeps media, stores settings; Python standard library only |
+| `compose.yaml` | runs `server.py` in `python:3.13-alpine` with a volume for kept media |
+| `.env.example` | the settings to copy to `.env` |
+| `deploy.sh` | copies the files to a machine over SSH and restarts the container |
+| `DESIGN.md` | how the page looks and why |
 
-`server.py` passes through only `GET /pulse/deployments…` (to Spark Pulse's `/api/deployments…`) and
-`/node/<host>/<port>/v1/…` for the nodes listed in the settings, plus starting a recipe and stopping a run.
+Replies are streamed through as they arrive, so a chat answer appears word by word and a clip of hundreds of megabytes
+is never held whole in the server's memory on the way to the browser.
 
-## Settings
+`DEMO=1 python3 server.py` runs the server's self-check: what it passes through and what it refuses, the settings
+validation, and the pruning of kept media.
 
-Defaults are in `.env` (`PULSE`, `NODES`, `MODEL_PORT`, `KEEP_FILES`, `KEEP_GB`, and `PORT`, which is read at start only).
-The page's Settings form changes the first five without a restart; what it saves lies in the kept-media volume as
-`settings.json` and wins over `.env`. "Back to defaults" removes it.
+## Design
 
-## Work on it
+The page is meant to look like the front panel of a bench instrument rather than a website: brass and dark green taken
+from the machine itself, a condensed DIN-style face for names and figures, and colour and motion spent in one place only,
+the strip of running models. The rules are written down in [DESIGN.md](DESIGN.md); a change to the look starts there.
+It follows the system's light or dark setting.
 
-```bash
-DEMO=1 python3 server.py        # the server's self-check
-./deploy.sh                     # to claude-ops (or: ./deploy.sh <ssh-host>)
-```
+## Licence
 
-To run it locally: `KEEP=/tmp/kept python3 server.py`, then open `http://localhost:8090/`.
-
-The video presets in `index.html` (`PRESETS`) are measurements from one GB10 node; a model without one gets empty fields.
+No licence has been chosen yet; until one is, all rights are reserved by the author.

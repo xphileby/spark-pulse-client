@@ -20,8 +20,8 @@ KEEP_ONE = 300 * 2**20                                       # one upload at mos
 # Settings: the environment (.env) gives the defaults; what the page's Settings form saved lies beside the kept media
 # and wins. Read on every request, so a change needs no restart.
 DEFAULTS = {
-    'pulse': os.environ.get('PULSE', 'http://192.168.200.52:8100'),         # Spark Pulse's address
-    'nodes': os.environ.get('NODES', '192.168.200.52,192.168.200.70'),      # machines whose model API may be reached
+    'pulse': os.environ.get('PULSE', 'http://127.0.0.1:8100'),         # Spark Pulse's address
+    'nodes': os.environ.get('NODES', '127.0.0.1'),      # machines whose model API may be reached
     'model_port': os.environ.get('MODEL_PORT', '8000'),                     # the port a model is started on
     'keep_files': os.environ.get('KEEP_FILES', '400'),                      # kept media: prune past this many files
     'keep_gb': os.environ.get('KEEP_GB', '10'),                             # ... or past this many GiB
@@ -172,13 +172,13 @@ def demo():
     assert target('GET', '/pulse/models/a%2Fb') is None and target('DELETE', '/pulse/models/a%2Fb/presence') is None
     assert target('GET', '/pulse/models/../settings/presence') is None and target('POST', '/pulse/models/a/presence') is None
     assert target('GET', '/pulse/settings') is None and target('POST', '/pulse/recipes') is None and target('POST', '/pulse/models/download') is None
-    assert target('POST', '/node/192.168.200.52/8000/v1/chat/completions') == 'http://192.168.200.52:8000/v1/chat/completions'
+    assert target('POST', '/node/127.0.0.1/8000/v1/chat/completions') == 'http://127.0.0.1:8000/v1/chat/completions'
     assert target('GET', '/node/10.0.0.1/8000/v1/models') is None          # not one of ours
-    assert target('GET', '/node/192.168.200.52/8000/metrics') is None      # only the model API
-    assert target('GET', '/node/192.168.200.52/80x/v1/models') is None
+    assert target('GET', '/node/127.0.0.1/8000/metrics') is None      # only the model API
+    assert target('GET', '/node/127.0.0.1/80x/v1/models') is None
     json.dump({'keep_files': '2', 'pulse': 'http://10.1.2.3:9000/', 'nodes': '10.1.2.4'}, open(os.path.join(KEEP, 'settings.json'), 'w'))
     assert settings()['keep_files'] == 2 and target('GET', '/pulse/nodes') == 'http://10.1.2.3:9000/api/nodes'
-    assert target('GET', '/node/10.1.2.4/8000/v1/models') and target('GET', '/node/192.168.200.52/8000/v1/models') is None
+    assert target('GET', '/node/10.1.2.4/8000/v1/models') and target('GET', '/node/127.0.0.1/8000/v1/models') is None
     for bad in ({'pulse': 'ftp://x'}, {'pulse': 'http://a b'}, {'nodes': ''}, {'nodes': 'a;rm'}, {'model_port': '0'}, {'keep_gb': 'x'}):
         try: check({**DEFAULTS, **bad}); raise AssertionError(bad)
         except ValueError: pass
