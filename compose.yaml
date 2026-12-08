@@ -1,0 +1,10 @@
+# Image page for the DGX Spark cluster: http://<this host>:8090
+services:
+  studio:
+    image: python:3.13-alpine
+    restart: unless-stopped
+    ports: ["8090:8090"]
+    volumes: [".:/app:ro"]
+    environment:
+      UPSTREAM: http://192.168.200.52:8000
+    command: python /app/server.py

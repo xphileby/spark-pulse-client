@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spark images</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 4px; } #model { opacity: .75; margin-bottom: 16px; }
+  textarea, input, select, button { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 84px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; align-items: end; }
+  label { display: grid; gap: 3px; font-size: 13px; } label input, label select { width: 110px; }
+  button { cursor: pointer; padding: 8px 18px; font-weight: 600; } button:disabled { opacity: .5; cursor: wait; }
+  #status { min-height: 1.4em; margin: 6px 0 14px; } .err { color: #c0392b; white-space: pre-wrap; }
+  #out { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  figure { margin: 0; } figure img { width: 100%; border-radius: 8px; display: block; }
+  figcaption { font-size: 12.5px; opacity: .8; margin-top: 4px; overflow-wrap: anywhere; }
+</style>
+<h1>Spark images</h1>
+<div id="model">looking for the running model…</div>
+<form id="f">
+  <textarea id="prompt" placeholder="Describe the picture" required></textarea>
+  <div class="row">
+    <label>Size <select id="size"><option>1024x1024<option>1344x768<option>768x1344<option>1536x1024<option>1024x1536<option>512x512</select></label>
+    <label>Steps <input id="steps" type="number" min="1" max="100" placeholder="default"></label>
+    <label>Guidance <input id="guidance" type="number" step="0.1" min="0" placeholder="default"></label>
+    <label>Seed <input id="seed" type="number" placeholder="random"></label>
+    <label>Pictures <input id="n" type="number" min="1" max="8" value="1"></label>
+    <label>Edit this picture (optional) <input id="image" type="file" accept="image/*" style="width:auto"></label>
+    <button id="go">Generate</button>
+  </div>
+</form>
+<div id="status"></div>
+<div id="out"></div>
+<script>
+const $ = id => document.getElementById(id);
+let model = null;
+async function findModel() {
+  try {
+    const d = await (await fetch('/v1/models')).json();
+    model = d.data[0].id; $('model').textContent = 'Running on the cluster: ' + model;
+  } catch (e) { model = null; $('model').innerHTML = '<span class="err">No model answers on the cluster. Deploy an image recipe in Spark Pulse.</span>'; }
+}
+findModel(); setInterval(findModel, 15000);
+
+// One request per picture: the engines differ on `n`, and separate requests give a time for each.
+async function one() {
+  // the engines repeat the same picture when no seed is sent, so an empty field means a new seed each time
+  const opt = { steps: $('steps').value, guidance: $('guidance').value, seed: $('seed').value || String(Math.floor(Math.random() * 2**31)) };
+  const file = $('image').files[0]; let r;
+  if (file) {
+    const fd = new FormData();
+    fd.append('model', model); fd.append('prompt', $('prompt').value); fd.append('image', file); fd.append('response_format', 'b64_json');
+    if (opt.steps) fd.append('num_inference_steps', opt.steps);
+    if (opt.guidance) fd.append('guidance_scale', opt.guidance);
+    if (opt.seed) fd.append('seed', opt.seed);
+    r = await fetch('/v1/images/edits', { method: 'POST', body: fd });
+  } else {
+    const body = { model, prompt: $('prompt').value, size: $('size').value, response_format: 'b64_json' };
+    if (opt.steps) body.num_inference_steps = +opt.steps;
+    if (opt.guidance) body.guidance_scale = +opt.guidance;
+    if (opt.seed) body.seed = +opt.seed;
+    r = await fetch('/v1/images/generations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+  const text = await r.text();
+  if (!r.ok) throw new Error(r.status + ' ' + text.slice(0, 600));
+  const b64 = JSON.parse(text).data[0].b64_json;
+  return ['data:image/' + (b64.startsWith('/9j/') ? 'jpeg' : 'png') + ';base64,' + b64, opt.seed];
+}
+
+$('f').onsubmit = async ev => {
+  ev.preventDefault();
+  if (!model) return;
+  $('go').disabled = true; const n = +$('n').value || 1;
+  try {
+    for (let i = 1; i <= n; i++) {
+      const t0 = performance.now(); $('status').textContent = `Picture ${i} of ${n}…`;
+      const [src, seed] = await one(); const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      const fig = document.createElement('figure');
+      const a = document.createElement('a'); a.href = src; a.download = 'spark-' + Date.now() + (src.includes('jpeg') ? '.jpg' : '.png');
+      const img = document.createElement('img'); img.src = src; img.alt = $('prompt').value; a.append(img);
+      const cap = document.createElement('figcaption');
+      cap.textContent = `${sec} s · ${model}${$('image').files[0] ? ' · edit' : ' · ' + $('size').value}${$('steps').value ? ' · ' + $('steps').value + ' steps' : ''} · seed ${seed} · ${$('prompt').value}`;
+      fig.append(a, cap); $('out').prepend(fig);
+    }
+    $('status').textContent = 'Done. Click a picture to save it.';
+  } catch (e) { $('status').innerHTML = ''; const s = document.createElement('span'); s.className = 'err'; s.textContent = e.message; $('status').append(s); }
+  $('go').disabled = false;
+};
+</script>
+</html>
