@@ -92,9 +92,23 @@ Where the weights are is asked of Spark Pulse (`/api/models/{id}/presence`), not
 changes the button to *Stop (that run) and start*; the second does it. The page then waits for the stop, starts the
 recipe, shows its progress, and switches to it when it is serving.
 
+### Cluster tab
+
+What the cluster's machines are doing, as Spark Pulse's agents report it (`/api/memory`, the same reading its own node
+page shows), one column per node:
+
+- charts over the last 5 minutes, 15 minutes or hour: GPU busy (%), memory used (on a GB10 the CPU and GPU share one
+  memory, so this is the one figure that counts), GPU power and GPU temperature, the same scale on every node;
+- hover a chart for the value at that moment;
+- disk used and free, load average, and a table of the processes using a GPU with the run each belongs to.
+
+Spark Pulse keeps no history of these figures, so this client's server reads them every 5 seconds and keeps the last
+hour in memory; the charts are full as soon as the tab is opened, and start again after the server restarts. A node
+that cannot be read leaves a gap, not a zero.
+
 ### Settings tab
 
-Spark Pulse's address, the nodes whose model API the page may reach, the port models are started on, and the limits on
+Spark Pulse's address (also where telemetry is read), the nodes whose model API the page may reach, the port models are started on, and the limits on
 kept media. Saved on the server and used at once, without a restart, for everyone who opens the page. **Back to
 defaults** returns to the values in `.env`.
 

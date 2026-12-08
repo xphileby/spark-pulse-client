@@ -38,6 +38,7 @@ Taken from the machine: a DGX Spark is a small brass-gold box, usually on a dark
 | Brass | `#A9791C` | `#D6A84A` | the selected channel, the active tab, focus rings, primary button |
 | Signal red | `#B3362B` | `#E8776C` | errors, the failed lamp |
 | Lamp green | `#1F7A5A` | `#4FBF94` | the serving lamp, "done" |
+| Trace | `#2A6F9E` | `#4A9AD4` | the line of a chart, a meter's fill; checked with the dataviz palette validator against Mist |
 
 Both schemes follow the system setting. No gradients, no shadows, no tinted panels behind groups of fields.
 
@@ -62,6 +63,14 @@ No web fonts: the page must work on a network with no internet.
 - Spacing steps: 4, 8, 12, 20, 32.
 - Three tabs: the first is named for what the selected channel serves (Chat, Pictures, Video); then Models; then
   Settings. The tab is in the address (`#models`, `#settings`), so a reload stays put.
+
+## Charts
+
+The Cluster tab is small multiples: one chart per metric per node, metrics down and nodes across, and the same scale
+for a metric on every node so two nodes can be compared by eye. One series per chart, so no legend: the title names it
+and the current value sits at the right of the title. A 2px Trace line over a faint fill of the same colour, three
+recessive gridlines, time from "N min ago" to "now". A gap in the readings breaks the line. Hover puts a Brass crosshair
+and the value at that moment where the current value was.
 
 ## Tables, not strings
 

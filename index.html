@@ -6,13 +6,13 @@
   :root {
     color-scheme: light dark;
     --mist: #EEF1EF; --sheet: #FFFFFF; --pine: #12332C; --moss: #5B6F68; --line: #CBD5D0;
-    --brass: #A9791C; --red: #B3362B; --green: #1F7A5A; --on-brass: #FFFFFF;
+    --brass: #A9791C; --red: #B3362B; --green: #1F7A5A; --on-brass: #FFFFFF; --trace: #2A6F9E;
     --din: Bahnschrift, "DIN Alternate", "Roboto Condensed", system-ui, sans-serif;
     --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   }
   @media (prefers-color-scheme: dark) { :root {
     --mist: #101C19; --sheet: #172622; --pine: #E3EBE7; --moss: #93A69F; --line: #2C403A;
-    --brass: #D6A84A; --red: #E8776C; --green: #4FBF94; --on-brass: #101C19; } }
+    --brass: #D6A84A; --red: #E8776C; --green: #4FBF94; --on-brass: #101C19; --trace: #4A9AD4; } }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--mist); color: var(--pine); font: 16px/1.5 var(--ui); }
   .page { max-width: 1040px; margin: 0 auto; padding: 20px 20px 48px; }
@@ -91,6 +91,21 @@
   tr.off td { color: var(--moss); } tr.off td.name b { font-weight: 400; }
   td select { width: auto; padding: 4px 6px; }
   code { font-family: var(--din); }
+
+  /* cluster: small multiples, metrics down, nodes across, one scale per metric */
+  .nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 32px; }
+  .node h3 { font: 600 16px/1.3 var(--din); margin: 0; } .node h3 small { font: 400 12.5px var(--din); color: var(--moss); margin-left: 6px; }
+  .chart { margin-top: 20px; }
+  .chart .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
+  .chart .head b { font: 600 14px var(--din); } .chart .head span { font-family: var(--din); font-variant-numeric: tabular-nums; color: var(--moss); }
+  .chart .head span.now { color: var(--pine); font-size: 14px; }
+  .chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: none; }
+  .chart .grid line { stroke: var(--line); stroke-width: 1; } .chart text { fill: var(--moss); font: 11px var(--din); }
+  .chart .trace { fill: none; stroke: var(--trace); stroke-width: 2; stroke-linejoin: round; }
+  .chart .fill { fill: var(--trace); opacity: .12; }
+  .chart .cross { stroke: var(--brass); stroke-width: 1; } .chart .dot { fill: var(--trace); stroke: var(--mist); stroke-width: 2; }
+  .meter { height: 8px; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .meter i { display: block; height: 100%; background: var(--trace); }
 </style>
 <div class="page">
 <h1>Spark Pulse Client</h1>
@@ -100,6 +115,7 @@
 <div id="tabs" role="tablist">
   <button role="tab" id="t-work" data-tab="work" aria-controls="p-work">Chat</button>
   <button role="tab" id="t-models" data-tab="models" aria-controls="p-models">Models</button>
+  <button role="tab" id="t-cluster" data-tab="cluster" aria-controls="p-cluster">Cluster</button>
   <button role="tab" id="t-settings" data-tab="settings" aria-controls="p-settings">Settings</button>
 </div>
 
@@ -174,6 +190,19 @@
   </table></div>
 </section>
 
+<section id="p-cluster" role="tabpanel" aria-labelledby="t-cluster" hidden>
+  <div class="fields" style="margin-top:0">
+    <label>Window <select id="cwin"><option value="300">5 minutes<option value="900" selected>15 minutes<option value="3600">1 hour</select></label>
+    <span id="cnote" class="hint" style="margin:0 0 8px"></span>
+  </div>
+  <div id="cnodes" class="nodes"></div>
+  <h2>GPU processes</h2>
+  <div class="scroll"><table style="min-width:560px">
+    <thead><tr><th>Node</th><th>Process</th><th>Run</th><th>GPU memory</th></tr></thead>
+    <tbody id="cprocs"></tbody>
+  </table></div>
+</section>
+
 <section id="p-settings" role="tabpanel" aria-labelledby="t-settings" hidden>
   <form id="sf">
     <div class="fields" style="margin-top:0">
@@ -210,10 +239,11 @@ let runs = [], run = null, runsKey = '';                    // run: {id, name, s
 
 // ── tabs: the first is named for what the selected channel serves; the tab is in the address ──
 function showTab(name) {
-  if (!['work', 'models', 'settings'].includes(name)) name = 'work';
-  for (const t of ['work', 'models', 'settings']) { $('p-' + t).hidden = t !== name; $('t-' + t).setAttribute('aria-selected', t === name); }
+  if (!['work', 'models', 'cluster', 'settings'].includes(name)) name = 'work';
+  for (const t of ['work', 'models', 'cluster', 'settings']) { $('p-' + t).hidden = t !== name; $('t-' + t).setAttribute('aria-selected', t === name); }
   if (location.hash.slice(1) !== (name === 'work' ? '' : name)) history.replaceState(null, '', name === 'work' ? location.pathname : '#' + name);
   if (name === 'models' && !recipes.length) loadRecipes();
+  if (name === 'cluster') drawCluster();
 }
 for (const b of $('tabs').children) b.onclick = () => showTab(b.dataset.tab);
 window.onhashchange = () => showTab(location.hash.slice(1) || 'work');
@@ -580,6 +610,88 @@ function renderJobs() {
   }));
 }
 setInterval(pollJobs, 5000);
+
+// ── cluster: the server samples Spark Pulse's /api/memory every few seconds and keeps an hour; the page asks for what is
+//    newer than it has. Small multiples: one chart per metric per node, the same scale across nodes for a metric. ──
+let tele = [], teleLatest = {}, teleEvery = 5;
+const METRICS = [
+  { key: 'gpu', title: 'GPU busy', unit: '%', max: () => 100, fmt: v => v.toFixed(0) + '%' },
+  { key: 'mem', title: 'Memory used (shared by CPU and GPU)', unit: 'GB', max: n => Math.ceil((n.mem_total || 0) * 2 ** 20 / 1e9), val: v => v * 2 ** 20 / 1e9, fmt: v => v.toFixed(1) + ' GB' },
+  { key: 'power', title: 'GPU power', unit: 'W', max: (n, all) => Math.max(50, Math.ceil(Math.max(...all) / 25) * 25), fmt: v => v.toFixed(0) + ' W' },
+  { key: 'temp', title: 'GPU temperature', unit: '°C', max: (n, all) => Math.max(60, Math.ceil(Math.max(...all) / 10) * 10), fmt: v => v.toFixed(0) + ' °C' },
+];
+const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const gb = b => (b / 1e9).toFixed(0) + ' GB', tb = b => b >= 1e12 ? (b / 1e12).toFixed(2) + ' TB' : gb(b);
+async function pollTelemetry() {
+  try {
+    const d = await (await fetch('/telemetry?since=' + (tele.length ? tele[tele.length - 1].t : 0))).json();
+    teleEvery = d.every; teleLatest = d.latest || {}; tele.push(...d.samples); tele = tele.slice(-720);
+  } catch (e) { teleLatest = { error: 'This page\'s server does not answer.' }; }
+  if (!$('p-cluster').hidden) drawCluster();
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+const sv = (tag, attrs = {}) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+function chart(m, id, rows, max, now, W) {
+  const H = 96, L = 30, T = 4, B = 14, win = +$('cwin').value, t1 = now, t0 = now - win;
+  const pts = rows.filter(r => r.t >= t0 && r.v != null).map(r => [L + (W - L) * (r.t - t0) / win, T + (H - T - B) * (1 - Math.min(r.v, max) / max), r]);
+  const svg = sv('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': m.title });
+  const grid = sv('g', { class: 'grid' });
+  for (const f of [0, .5, 1]) { const y = T + (H - T - B) * (1 - f); grid.append(sv('line', { x1: L, x2: W, y1: y, y2: y })); const tx = sv('text', { x: L - 4, y: y + 4, 'text-anchor': 'end' }); tx.textContent = Math.round(max * f); grid.append(tx); }
+  const tl = sv('text', { x: L, y: H - 1 }); tl.textContent = win >= 3600 ? '1 hour ago' : win / 60 + ' min ago'; const tr = sv('text', { x: W, y: H - 1, 'text-anchor': 'end' }); tr.textContent = 'now';
+  grid.append(tl, tr); svg.append(grid);
+  // a gap in the data (the node could not be read) breaks the line rather than drawing across it
+  const segs = []; let cur = [];
+  for (let i = 0; i < pts.length; i++) { if (i && pts[i][2].t - pts[i - 1][2].t > teleEvery * 3) { segs.push(cur); cur = []; } cur.push(pts[i]); }
+  segs.push(cur);
+  for (const sg of segs.filter(x => x.length > 1)) {
+    const line = sg.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+    svg.append(sv('polygon', { class: 'fill', points: `${sg[0][0]},${H - B} ${line} ${sg[sg.length - 1][0]},${H - B}` }), sv('polyline', { class: 'trace', points: line }));
+  }
+  const head = el('div', { className: 'head' }, el('b', { textContent: m.title }), el('span', { className: 'now', textContent: pts.length ? m.fmt(pts[pts.length - 1][2].v) : 'not read' }));
+  // hover: a crosshair and the value at that moment, in the header where the current value was
+  const cross = sv('line', { class: 'cross', y1: T, y2: H - B, visibility: 'hidden' }), dot = sv('circle', { class: 'dot', r: 4, visibility: 'hidden' });
+  svg.append(cross, dot);
+  svg.onpointermove = ev => {
+    if (!pts.length) return;
+    const r = svg.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * W;
+    const p = pts.reduce((a, b) => Math.abs(b[0] - x) < Math.abs(a[0] - x) ? b : a);
+    for (const [e, a] of [[cross, { x1: p[0], x2: p[0] }], [dot, { cx: p[0], cy: p[1] }]]) { for (const k in a) e.setAttribute(k, a[k]); e.setAttribute('visibility', 'visible'); }
+    head.lastChild.textContent = `${m.fmt(p[2].v)} at ${hhmm(p[2].t)}`;
+  };
+  svg.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); head.lastChild.textContent = pts.length ? m.fmt(pts[pts.length - 1][2].v) : 'not read'; };
+  return el('div', { className: 'chart' }, head, svg);
+}
+function drawCluster() {
+  const last = tele[tele.length - 1], now = last ? last.t : Date.now() / 1000;
+  $('cnote').textContent = teleLatest.error || (tele.length ? `Read every ${teleEvery} s from Spark Pulse; history since ${hhmm(tele[0].t)}.` : 'Waiting for the first reading…');
+  const ids = last ? Object.keys(last.n) : [];
+  const cols = Math.max(1, Math.min(ids.length, Math.floor(($('cnodes').clientWidth + 32) / (300 + 32)))), W = Math.max(260, Math.floor(($('cnodes').clientWidth - 32 * (cols - 1)) / cols));
+  $('cnodes').replaceChildren(...(ids.length ? ids.map(id => {
+    const n = last.n[id], box = el('div', { className: 'node' }, el('h3', { textContent: n.name || n.address }, el('small', { textContent: n.address || '' })));
+    if (!n.ok) box.append(el('p', { className: 'err', textContent: 'Could not be read: ' + (n.error || 'no reason given') }));
+    box.append(facts([['Load, 1 min', n.load != null ? n.load.toFixed(2) : ''], ['Memory', n.mem_total ? gb(n.mem_total * 2 ** 20) + ' in all' : '']]));
+    for (const m of METRICS) {
+      const rows = tele.map(s => ({ t: s.t, v: s.n[id] && s.n[id][m.key] != null ? (m.val ? m.val(s.n[id][m.key]) : s.n[id][m.key]) : null }));
+      const all = tele.flatMap(s => ids.map(i => s.n[i] && s.n[i][m.key])).filter(v => v != null);
+      box.append(chart(m, id, rows, m.max(n, all.length ? all : [0]) || 1, now, W));
+    }
+    if (n.disk_total) {
+      const pct = 100 * n.disk / n.disk_total;
+      box.append(el('div', { className: 'chart' }, el('div', { className: 'head' }, el('b', { textContent: 'Disk' }), el('span', { className: 'now', textContent: `${tb(n.disk)} of ${tb(n.disk_total)}, ${tb(n.disk_total - n.disk)} free` })),
+        el('div', { className: 'meter', role: 'meter', ariaValueNow: pct.toFixed(0), ariaValueMin: 0, ariaValueMax: 100, ariaLabel: 'Disk used' }, el('i', { style: `width:${pct.toFixed(1)}%` }))));
+    }
+    return box;
+  }) : []));
+  const procs = (teleLatest.nodes || []).flatMap(n => (n.processes || []).map(p => [n.name || n.address, p]));
+  $('cprocs').replaceChildren(...(procs.length ? procs.map(([node, p]) => {
+    const r = runs.find(x => x.id === p.deployment);
+    return el('tr', {}, el('td', { textContent: node }), el('td', { textContent: `${p.process_name} (${p.pid})` }),
+      el('td', { textContent: r ? r.name : p.deployment || (p.is_tracked ? '' : 'not started by Spark Pulse') }),
+      el('td', { className: 'fig', textContent: p.used_memory != null ? (p.used_memory / 1024).toFixed(1) + ' GB' : 'not reported' }));
+  }) : [el('tr', { className: 'off' }, el('td', { colSpan: 4, textContent: 'No process is using a GPU.' }))]));
+}
+$('cwin').onchange = drawCluster; window.addEventListener('resize', () => { if (!$('p-cluster').hidden) drawCluster(); });
+pollTelemetry(); setInterval(pollTelemetry, 5000);
 
 // ── settings: defaults from the server's .env, changed here, saved on the server ──
 const SET = ['pulse', 'nodes', 'model_port', 'keep_files', 'keep_gb'];

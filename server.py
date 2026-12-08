@@ -10,7 +10,7 @@ Serves index.html and passes three things through, so the browser needs no CORS:
 It also keeps finished clips and pictures under /keep (a folder on this machine), because an engine forgets its clips
 when another model replaces it.
 Replies are streamed as they arrive: a chat answer is server-sent events, a clip is megabytes."""
-import json, os, re, urllib.parse, urllib.request, urllib.error
+import collections, json, os, re, threading, time, urllib.parse, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'index.html')
@@ -70,6 +70,36 @@ def prune():
         if i >= cfg['keep_files'] or total > cfg['keep_gb'] * 2**30: drop(e['name'])
 
 RUN_ID = re.compile(r'/pulse/deployments/[0-9a-f]{6,40}')
+
+# Telemetry: Spark Pulse answers /api/memory with each node's figures now (its agent reads them), and keeps no history of
+# them, so this server samples it and keeps the last hour; the page then shows a full window as soon as it opens.
+TELEMETRY_EVERY, TELEMETRY_KEEP = 5, 720
+samples, latest = collections.deque(maxlen=TELEMETRY_KEEP), {}
+
+def compact(raw, t):
+    """One sample: per node the figures the charts draw. Absent stays None, never 0 (an unread node is not idle)."""
+    out = {}
+    for n in raw.get('nodes', []):
+        g = (n.get('gpu') or [{}])[0]; cpu = n.get('cpu') or {}
+        disks = {(d.get('total'), d.get('used')): d for d in n.get('disk') or []}     # one filesystem under several mounts
+        d = next(iter(sorted(disks.values(), key=lambda d: d.get('mount') != '/')), {})
+        ok = bool(n.get('reachable'))
+        out[n.get('id') or n.get('address')] = {
+            'name': n.get('name'), 'address': n.get('address'), 'ok': ok, 'error': n.get('error'),
+            'gpu': g.get('utilization') if ok else None, 'temp': g.get('temperature') if ok else None, 'power': g.get('power_draw') if ok else None,
+            'mem': cpu.get('used') if ok and cpu.get('total') else None, 'mem_total': cpu.get('total') or None,
+            'disk': d.get('used') if ok else None, 'disk_total': d.get('total'), 'load': n.get('load_average_1m') if ok else None}
+    return {'t': t, 'n': out}
+
+def sample_forever():
+    global latest
+    while True:
+        t = time.time()
+        try:
+            with urllib.request.urlopen(settings()['pulse'] + '/api/memory', timeout=20) as r: raw = json.load(r)
+            samples.append(compact(raw, t)); latest = {'t': t, 'nodes': raw.get('nodes', [])}
+        except (OSError, ValueError) as e: latest = {'t': t, 'error': f'Spark Pulse did not answer: {e}', 'nodes': latest.get('nodes', [])}
+        time.sleep(max(1, TELEMETRY_EVERY - (time.time() - t)))
 
 def target(method, path):
     """The upstream URL for a request, or None when it is not one of the things passed through. Spark Pulse is asked
@@ -143,7 +173,15 @@ class H(BaseHTTPRequestHandler):
         show = lambda c: {**c, 'nodes': ','.join(c['nodes'])}
         self.reply(200, 'application/json', json.dumps({'values': show(settings()), 'defaults': show(check(DEFAULTS))}).encode())
 
+    def telemetry(self):
+        """GET /telemetry?since=<unix seconds>: {every, samples newer than since, latest full answer}."""
+        try: since = float(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('since', ['0'])[0])
+        except ValueError: since = 0
+        body = {'every': TELEMETRY_EVERY, 'samples': [s for s in list(samples) if s['t'] > since], 'latest': latest}
+        self.reply(200, 'application/json', json.dumps(body).encode())
+
     def route(self):
+        if self.path.split('?')[0] == '/telemetry' and self.command == 'GET': return self.telemetry()
         if self.path == '/settings' and self.command in ('GET', 'POST'): return self.settings()
         if self.path == '/keep' or self.path.startswith('/keep/') or self.path.startswith('/keep?'): return self.keep()
         self.proxy()
@@ -187,8 +225,16 @@ def demo():
         open(os.path.join(KEEP, n), 'wb').write(b'x'); json.dump({'i': i}, open(os.path.join(KEEP, n + '.json'), 'w')); os.utime(os.path.join(KEEP, n), (i, i))
     assert [e['name'] for e in kept()] == ['c.png', 'b.jpg', 'a.mp4'] and kept()[0]['meta'] == {'i': 2}
     prune(); assert [e['name'] for e in kept()] == ['c.png', 'b.jpg'] and not os.path.exists(os.path.join(KEEP, 'a.mp4.json'))
+    raw = {'nodes': [{'id': 'a', 'name': 'one', 'reachable': True, 'gpu': [{'utilization': 96.0, 'temperature': 77.0, 'power_draw': 93.0}],
+                      'cpu': {'total': 124608, 'used': 58445}, 'disk': [{'mount': '/home', 'total': 10, 'used': 7}, {'mount': '/', 'total': 10, 'used': 7}]},
+                     {'id': 'b', 'name': 'two', 'reachable': False, 'gpu': [], 'cpu': {'total': 0}, 'disk': [], 'error': 'no agent'}]}
+    c = compact(raw, 1.0)['n']
+    assert c['a']['gpu'] == 96.0 and c['a']['mem'] == 58445 and c['a']['disk'] == 7 and c['a']['disk_total'] == 10
+    assert c['b']['gpu'] is None and c['b']['mem'] is None and not c['b']['ok']        # unread is not idle
     print('ok')
 
 if __name__ == '__main__':
     if os.environ.get('DEMO'): demo()
-    else: ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', 8090))), H).serve_forever()
+    else:
+        threading.Thread(target=sample_forever, daemon=True).start()
+        ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', 8090))), H).serve_forever()
