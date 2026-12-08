@@ -14,8 +14,9 @@ delete what it keeps.
 - **Video:** `/v1/videos` jobs (create, poll, fetch) with a list that survives closing the tab, settings measured per model,
   and progress: the server's own percentage where it reports one (SGLang Diffusion), otherwise the step counter in the
   engine's log read through Spark Pulse (vLLM-Omni), with the stage in words.
-- **Start another model:** lists Spark Pulse's recipes that can run on the cluster and starts one from the page; a node's
-  port holds one model, so the button first says which run it will stop.
+- **Models tab:** Spark Pulse's recipes that can run on the cluster, with where each one's weights are. A recipe whose
+  weights are on no node, or not on the node Spark Pulse itself runs on, is shown greyed with the reason. Start stops
+  what holds the node first, and says so before doing it.
 - **Kept media:** finished clips and pictures are stored by the server (an engine forgets its clips when another model
   replaces it); at most 400 files or 10 GiB, oldest pruned.
 
@@ -24,6 +25,7 @@ delete what it keeps.
 | File | What it is |
 |---|---|
 | `index.html` | the whole page: markup, style and script, no build step |
+| `DESIGN.md` | how the page looks and why; change the rule there before changing the page against it |
 | `server.py` | Python standard library only: serves the page, passes requests to the nodes and to Spark Pulse (read-only), stores kept media |
 | `compose.yaml` | runs `server.py` in `python:3.13-alpine` on port 8090 with a volume for kept media |
 | `.env` | the default settings |

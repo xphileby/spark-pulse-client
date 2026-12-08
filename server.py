@@ -5,6 +5,7 @@ Serves index.html and passes three things through, so the browser needs no CORS:
   /pulse/deployments...           to Spark Pulse's /api/deployments...: GET (what runs, where, its log), POST to start a
                                   recipe and DELETE /pulse/deployments/<id> to stop a run
   /pulse/recipes, /pulse/nodes    GET only: what can be started, and on which machines
+  /pulse/models/<id>/presence     GET only: which nodes hold a model's weights
   /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES
 It also keeps finished clips and pictures under /keep (a folder on this machine), because an engine forgets its clips
 when another model replaces it.
@@ -75,7 +76,9 @@ def target(method, path):
     only for what the page needs: reading runs, recipes and nodes, starting a recipe, stopping one run."""
     cfg = settings(); PULSE, NODES = cfg['pulse'], cfg['nodes']
     if path.startswith('/pulse/'):
-        ok = (method == 'GET' and (path.startswith('/pulse/deployments') or path in ('/pulse/recipes', '/pulse/nodes'))
+        bare = path.split('?')[0]
+        ok = (method == 'GET' and (path.startswith('/pulse/deployments') or path in ('/pulse/recipes', '/pulse/nodes')
+                                   or bare.startswith('/pulse/models/') and bare.endswith('/presence') and '..' not in bare)
               or method == 'POST' and path == '/pulse/deployments'
               or method == 'DELETE' and RUN_ID.fullmatch(path))
         return PULSE + '/api/' + path[len('/pulse/'):] if ok else None
@@ -146,7 +149,7 @@ class H(BaseHTTPRequestHandler):
         self.proxy()
 
     def do_GET(self):
-        if self.path in ('/', '/index.html'):
+        if self.path.split('?')[0] in ('/', '/index.html'):
             body = open(PAGE, 'rb').read()
             self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store'); self.end_headers(); return self.wfile.write(body)   # always the deployed page
@@ -165,6 +168,9 @@ def demo():
     assert target('DELETE', '/pulse/deployments') is None and target('DELETE', '/pulse/deployments/../models/x') is None
     assert target('POST', '/pulse/deployments/abc123/x') is None and target('DELETE', '/pulse/recipes') is None
     assert target('GET', '/pulse/recipes') and target('GET', '/pulse/nodes')
+    assert target('GET', '/pulse/models/a%2Fb/presence?nodes=10.1.2.4').endswith('/api/models/a%2Fb/presence?nodes=10.1.2.4')
+    assert target('GET', '/pulse/models/a%2Fb') is None and target('DELETE', '/pulse/models/a%2Fb/presence') is None
+    assert target('GET', '/pulse/models/../settings/presence') is None and target('POST', '/pulse/models/a/presence') is None
     assert target('GET', '/pulse/settings') is None and target('POST', '/pulse/recipes') is None and target('POST', '/pulse/models/download') is None
     assert target('POST', '/node/192.168.200.52/8000/v1/chat/completions') == 'http://192.168.200.52:8000/v1/chat/completions'
     assert target('GET', '/node/10.0.0.1/8000/v1/models') is None          # not one of ours
