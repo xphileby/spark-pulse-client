@@ -4,13 +4,41 @@
 Serves index.html and passes three things through, so the browser needs no CORS:
   /pulse/deployments...           GET only, to Spark Pulse's /api/deployments... (what runs, where, and its log)
   /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES
+It also keeps finished clips and pictures under /keep (a folder on this machine), because an engine forgets its clips
+when another model replaces it.
 Replies are streamed as they arrive: a chat answer is server-sent events, a clip is megabytes."""
-import os, urllib.request, urllib.error
+import json, os, re, urllib.parse, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 PULSE = os.environ.get('PULSE', 'http://192.168.200.52:8100').rstrip('/')
 NODES = set(os.environ.get('NODES', '192.168.200.52,192.168.200.70').split(','))
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'index.html')
+KEEP = os.environ.get('KEEP', '/data')                       # finished clips and pictures, kept after the engine is gone
+KEEP_FILES, KEEP_BYTES, KEEP_ONE = 400, 10 * 2**30, 300 * 2**20   # prune past 400 files or 10 GiB; one upload at most 300 MiB
+NAME = re.compile(r'[A-Za-z0-9_-]{1,80}\.(mp4|jpg|png)')
+TYPES = {'mp4': 'video/mp4', 'jpg': 'image/jpeg', 'png': 'image/png'}
+
+def kept():
+    """Kept media, newest first: [{name, size, time, meta}]. meta is whatever the page stored beside the file."""
+    out = []
+    for n in os.listdir(KEEP):
+        if not NAME.fullmatch(n): continue
+        st = os.stat(os.path.join(KEEP, n)); meta = {}
+        try: meta = json.load(open(os.path.join(KEEP, n + '.json'), encoding='utf-8'))
+        except (OSError, ValueError): pass
+        out.append({'name': n, 'size': st.st_size, 'time': int(st.st_mtime), 'meta': meta})
+    return sorted(out, key=lambda e: -e['time'])
+
+def drop(name):
+    for f in (name, name + '.json'):
+        try: os.remove(os.path.join(KEEP, f))
+        except OSError: pass
+
+def prune():
+    items = kept(); total = 0
+    for i, e in enumerate(items):
+        total += e['size']
+        if i >= KEEP_FILES or total > KEEP_BYTES: drop(e['name'])
 
 def target(method, path):
     """The upstream URL for a request, or None when it is not one of the two things passed through."""
@@ -43,10 +71,34 @@ class H(BaseHTTPRequestHandler):
                 while chunk := r.read1(65536): self.wfile.write(chunk); self.wfile.flush()
             except OSError: pass                              # the browser went away (Stop pressed)
 
+    def keep(self):
+        """GET /keep lists; GET /keep/<name> serves; POST /keep/<name>?meta=<json> stores the body; DELETE /keep/<name> removes."""
+        u = urllib.parse.urlsplit(self.path); name = u.path[len('/keep/'):]
+        if self.command == 'GET' and not name: return self.reply(200, 'application/json', json.dumps(kept()).encode())
+        if not NAME.fullmatch(name): return self.reply(400, 'text/plain', b'name must be letters, digits, - or _ and end in .mp4, .jpg or .png')
+        path = os.path.join(KEEP, name)
+        if self.command == 'GET':
+            try: return self.reply(200, TYPES[name.rsplit('.', 1)[1]], open(path, 'rb').read())
+            except OSError: return self.reply(404, 'text/plain', b'not kept')
+        if self.command == 'DELETE': drop(name); return self.reply(200, 'application/json', b'{}')
+        n = int(self.headers.get('Content-Length') or 0)
+        if not 0 < n <= KEEP_ONE: return self.reply(413, 'text/plain', b'empty or too large')
+        with open(path + '.part', 'wb') as f: f.write(self.rfile.read(n))
+        os.replace(path + '.part', path)
+        try: meta = json.loads(urllib.parse.parse_qs(u.query).get('meta', ['{}'])[0])
+        except ValueError: meta = {}
+        json.dump(meta if isinstance(meta, dict) else {}, open(path + '.json', 'w', encoding='utf-8'))
+        prune(); self.reply(200, 'application/json', b'{}')
+
+    def route(self):
+        if self.path == '/keep' or self.path.startswith('/keep/') or self.path.startswith('/keep?'): return self.keep()
+        if self.command == 'DELETE': return self.reply(404, 'text/plain', b'not found')
+        self.proxy()
+
     def do_GET(self):
         if self.path in ('/', '/index.html'): return self.reply(200, 'text/html; charset=utf-8', open(PAGE, 'rb').read())
-        self.proxy()
-    do_POST = proxy
+        self.route()
+    do_POST = do_DELETE = route
     def log_message(self, *a): pass
 
 def demo():
@@ -58,6 +110,14 @@ def demo():
     assert target('GET', '/node/10.0.0.1/8000/v1/models') is None          # not one of ours
     assert target('GET', '/node/192.168.200.52/8000/metrics') is None      # only the model API
     assert target('GET', '/node/192.168.200.52/80x/v1/models') is None
+    import tempfile
+    global KEEP, KEEP_FILES
+    KEEP = tempfile.mkdtemp(); KEEP_FILES = 2
+    assert NAME.fullmatch('clip_1-a.mp4') and not NAME.fullmatch('../x.mp4') and not NAME.fullmatch('a.sh') and not NAME.fullmatch('a.mp4.json')
+    for i, n in enumerate(('a.mp4', 'b.jpg', 'c.png')):
+        open(os.path.join(KEEP, n), 'wb').write(b'x'); json.dump({'i': i}, open(os.path.join(KEEP, n + '.json'), 'w')); os.utime(os.path.join(KEEP, n), (i, i))
+    assert [e['name'] for e in kept()] == ['c.png', 'b.jpg', 'a.mp4'] and kept()[0]['meta'] == {'i': 2}
+    prune(); assert [e['name'] for e in kept()] == ['c.png', 'b.jpg'] and not os.path.exists(os.path.join(KEEP, 'a.mp4.json'))
     print('ok')
 
 if __name__ == '__main__':

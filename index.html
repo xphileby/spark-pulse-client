@@ -78,6 +78,11 @@
 
 <section id="other" hidden class="muted"></section>
 
+<section id="library">
+  <h2 style="font-size:15px;margin:26px 0 8px">Kept on this server <span id="libcount" class="muted" style="font-weight:400"></span></h2>
+  <div id="lib" class="grid"></div>
+</section>
+
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -111,6 +116,26 @@ async function pick(id) {
   if (kind === 'video') preset();
 }
 findRuns(); setInterval(findRuns, 10000);
+
+// ── kept media: the server stores finished clips and pictures, since an engine forgets them when it is replaced ──
+const safe = t => String(t).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 70);
+async function keepBlob(name, blob, meta) {
+  try { const r = await fetch(`/keep/${name}?meta=${encodeURIComponent(JSON.stringify(meta))}`, { method: 'POST', body: blob }); if (r.ok) loadLibrary(); return r.ok; }
+  catch (e) { return false; }
+}
+async function loadLibrary() {
+  let items; try { items = await (await fetch('/keep')).json(); } catch (e) { return; }
+  $('libcount').textContent = items.length ? `(${items.length}, ${(items.reduce((a, e) => a + e.size, 0) / 2 ** 20).toFixed(0)} MB)` : '(nothing yet)';
+  $('lib').replaceChildren(...items.map(e => {
+    const src = '/keep/' + e.name, m = e.meta || {};
+    const media = e.name.endsWith('.mp4') ? el('video', { src, controls: true, loop: true, preload: 'metadata', playsInline: true }) : el('img', { src, loading: 'lazy', alt: m.prompt || '' });
+    const del = el('button', { type: 'button', textContent: 'Delete', style: 'padding:2px 8px;font-weight:400;font-size:12px;margin-left:8px' });
+    del.onclick = async () => { if (del.textContent === 'Delete') { del.textContent = 'Really delete?'; return; } await fetch(src, { method: 'DELETE' }); loadLibrary(); };
+    const cap = [new Date(e.time * 1000).toLocaleString(), m.took ? m.took + ' s' : '', m.model, m.what, m.prompt].filter(Boolean).join(' · ');
+    return el('figure', {}, media, el('figcaption', { textContent: cap }), el('a', { href: src, download: e.name, textContent: 'Save' }), del);
+  }));
+}
+loadLibrary();
 
 // ── chat ──
 let history = [], aborter = null;
@@ -190,6 +215,8 @@ $('if').onsubmit = async ev => {
       const a = el('a', { href: src, download: 'spark-' + Date.now() + (src.includes('jpeg') ? '.jpg' : '.png') }, el('img', { src, alt: $('iprompt').value }));
       const cap = `${sec} s · ${run.model}${$('ifile').files[0] ? ' · edit' : ' · ' + $('isize').value}${$('isteps').value ? ' · ' + $('isteps').value + ' steps' : ''} · seed ${seed} · ${$('iprompt').value}`;
       $('iout').prepend(el('figure', {}, a, el('figcaption', { textContent: cap })));
+      fetch(src).then(r => r.blob()).then(b => keepBlob(`pic-${Date.now()}-${safe(seed)}.${src.includes('jpeg') ? 'jpg' : 'png'}`, b,
+        { kind: 'image', model: run.model, prompt: $('iprompt').value, took: sec, what: ($('ifile').files[0] ? 'edit' : $('isize').value) + ($('isteps').value ? ' ' + $('isteps').value + ' steps' : '') + ' seed ' + seed }));
     }
     $('istatus').textContent = 'Done. Click a picture to save it.';
   } catch (e) { showErr($('istatus'), e); }
@@ -240,10 +267,29 @@ $('vf').onsubmit = async ev => {
 // through Spark Pulse, when this is the only clip being made (the log does not say which job a step belongs to).
 async function stepFromLog(job) {
   try {
-    const t = (await (await fetch(`/pulse/deployments/${job.run}/logs?lines=60`)).json()).logs || '';
+    const t = (await (await fetch(`/pulse/deployments/${job.run}/logs?lines=200`)).json()).logs || '';
     const m = [...t.matchAll(/(\d+)\/(\d+) \[/g)].pop();
-    return m && +m[2] > 1 ? Math.round(100 * +m[1] / +m[2]) : null;
+    return m && +m[2] > 1 ? { a: +m[1], b: +m[2] } : null;
   } catch (e) { return null; }
+}
+// Where a clip is: before the steps the engine reads the prompt, after them it assembles frames (minutes on the large
+// models), and neither moves the percentage. The log's last counter may be the previous clip's finished one, so a full
+// counter means "assembling" only after a partial one was seen for this job.
+function stageOf(j, st) {
+  if (st && st.a < st.b) j.sawSteps = true;
+  if (st && j.sawSteps) return st.a < st.b ? `step ${st.a} of ${st.b}` : 'assembling the clip';
+  if (j.apiProgress >= 99) return 'assembling the clip';
+  if (j.apiProgress > 0) return 'calculating';
+  return 'preparing (reading the prompt)';
+}
+// Fetch a finished clip from its engine once and hand it to the server to keep; false when the engine no longer has it.
+async function keepClip(j) {
+  try {
+    const r = await fetch(`${j.base}/v1/videos/${j.id}/content`); if (!r.ok) return false;
+    const blob = await r.blob(), name = safe(j.id) + '.mp4';
+    if (!blob.size || !await keepBlob(name, blob, { kind: 'video', model: j.model, prompt: j.prompt, what: j.what, took: j.took })) return false;
+    j.kept = name; return true;
+  } catch (e) { return false; }
 }
 async function pollJobs() {
   const all = jobs(); let changed = false;
@@ -252,17 +298,28 @@ async function pollJobs() {
     try {
       const r = await fetch(`${j.base}/v1/videos/${j.id}`);
       if (r.status === 404) { j.status = 'gone'; j.error = 'the server no longer knows this job (it was restarted)'; changed = true; continue; }
-      const d = await r.json(), was = j.status + '|' + j.progress;
-      j.status = d.status || j.status; j.progress = +d.progress || 0;
+      const d = await r.json(), was = j.status + '|' + j.progress + '|' + j.stage;
+      j.status = d.status || j.status; j.apiProgress = +d.progress || 0; j.progress = j.apiProgress;
       if (d.error) j.error = typeof d.error === 'string' ? d.error : JSON.stringify(d.error).slice(0, 300);
       if (!LIVE(j.status)) j.took = Math.round((Date.now() - j.t0) / 1000);
-      if (j.status === 'in_progress' && !j.progress && live.filter(x => x.status === 'in_progress').length === 1) { const p = await stepFromLog(j); if (p != null) { j.progress = p; j.fromLog = true; } }
-      if (was !== j.status + '|' + j.progress) changed = true;
+      if (j.status === 'in_progress') {
+        const st = live.filter(x => x.status === 'in_progress').length === 1 ? await stepFromLog(j) : null;
+        j.stage = stageOf(j, st);
+        if (!j.apiProgress && st && j.sawSteps) { j.progress = Math.round(100 * st.a / st.b); j.fromLog = true; }
+      } else j.stage = j.status === 'queued' ? 'waiting for its turn' : '';
+      if (j.status === 'completed' && !j.kept) {          // fetch once and hand to the server to keep
+        if (await keepClip(j)) changed = true;
+      }
+      if (was !== j.status + '|' + j.progress + '|' + j.stage) changed = true;
     } catch (e) { /* the engine may be busy or restarting: ask again next time */ }
   }
   if (changed) saveJobs(all);
   renderJobs();
 }
+// a clip finished while the tab was closed is kept on the next visit
+(async () => { const all = jobs(); let any = false;
+  for (const j of all) if (j.status === 'completed' && !j.kept && await keepClip(j)) any = true;
+  if (any) saveJobs(all); })();
 function renderJobs() {
   if ($('video').hidden) return;
   $('vjobs').replaceChildren(...jobs().map(j => {
@@ -271,15 +328,17 @@ function renderJobs() {
     const fig = el('figure');
     if (j.status === 'completed') {
       const v = el('video', { controls: true, loop: true, playsInline: true });
-      if (clips[j.id]) v.src = clips[j.id];
+      if (j.kept) v.src = '/keep/' + j.kept;
+      else if (clips[j.id]) v.src = clips[j.id];
       else fetch(`${j.base}/v1/videos/${j.id}/content`).then(r => r.ok ? r.blob() : Promise.reject(new Error(r.status))).then(b => { clips[j.id] = URL.createObjectURL(b); v.src = clips[j.id]; })
         .catch(e => { cap.textContent += ' · the clip is no longer on the server (' + e.message + ')'; });
-      fig.append(v, el('a', { textContent: 'Save', download: `spark-${j.id}.mp4`, onclick: ev => { if (clips[j.id]) ev.target.href = clips[j.id]; else ev.preventDefault(); }, href: '#' }));
+      fig.append(v, el('a', { textContent: 'Save', download: `spark-${j.id}.mp4`, onclick: ev => { if (j.kept) ev.target.href = '/keep/' + j.kept; else if (clips[j.id]) ev.target.href = clips[j.id]; else ev.preventDefault(); }, href: '#' }));
     } else if (LIVE(j.status)) {
       const p = el('progress', { max: 100 });
       const shown = j.progress || (j.expect ? Math.min(95, Math.round(100 * sec / j.expect)) : 0);
       if (shown) p.value = shown;
-      fig.append(p, el('div', { className: 'note', textContent: j.progress ? `${j.progress}% ${j.fromLog ? '(steps, from the engine log)' : '(reported by the server)'}` : j.expect ? 'no progress reported: the bar follows the expected time' : 'no progress reported' }));
+      const how = j.progress ? `${j.progress}% ${j.fromLog ? '(from the engine log)' : '(reported by the server)'}` : j.expect ? 'no percentage yet: the bar follows the expected time' : 'no percentage reported';
+      fig.append(p, el('div', { className: 'note', textContent: [j.stage, how].filter(Boolean).join(' · ') }));
     } else fig.append(el('div', { className: 'err', textContent: j.error || j.status }));
     fig.append(cap, el('button', { type: 'button', textContent: 'Forget', style: 'padding:2px 8px;font-weight:400;font-size:12px', onclick: () => { saveJobs(jobs().filter(x => x.id !== j.id)); renderJobs(); } }));
     return fig;
