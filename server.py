@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Spark Client: one page that talks to whatever the cluster is serving (chat, pictures, video).
+"""Spark Pulse Client: one page that talks to whatever the cluster is serving (chat, pictures, video).
 
 Serves index.html and passes three things through, so the browser needs no CORS:
   /pulse/deployments...           GET only, to Spark Pulse's /api/deployments... (what runs, where, and its log)

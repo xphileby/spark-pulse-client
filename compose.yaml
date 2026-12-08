@@ -1,4 +1,4 @@
-# Spark Client for the DGX Spark cluster (chat, pictures, video): http://<this host>:8090
+# Spark Pulse Client for the DGX Spark cluster (chat, pictures, video): http://<this host>:8090
 services:
   studio:
     image: python:3.13-alpine
