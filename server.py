@@ -2,7 +2,9 @@
 """Spark Pulse Client: one page that talks to whatever the cluster is serving (chat, pictures, video).
 
 Serves index.html and passes three things through, so the browser needs no CORS:
-  /pulse/deployments...           GET only, to Spark Pulse's /api/deployments... (what runs, where, and its log)
+  /pulse/deployments...           to Spark Pulse's /api/deployments...: GET (what runs, where, its log), POST to start a
+                                  recipe and DELETE /pulse/deployments/<id> to stop a run
+  /pulse/recipes, /pulse/nodes    GET only: what can be started, and on which machines
   /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES
 It also keeps finished clips and pictures under /keep (a folder on this machine), because an engine forgets its clips
 when another model replaces it.
@@ -10,11 +12,37 @@ Replies are streamed as they arrive: a chat answer is server-sent events, a clip
 import json, os, re, urllib.parse, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-PULSE = os.environ.get('PULSE', 'http://192.168.200.52:8100').rstrip('/')
-NODES = set(os.environ.get('NODES', '192.168.200.52,192.168.200.70').split(','))
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'index.html')
 KEEP = os.environ.get('KEEP', '/data')                       # finished clips and pictures, kept after the engine is gone
-KEEP_FILES, KEEP_BYTES, KEEP_ONE = 400, 10 * 2**30, 300 * 2**20   # prune past 400 files or 10 GiB; one upload at most 300 MiB
+KEEP_ONE = 300 * 2**20                                       # one upload at most 300 MiB
+
+# Settings: the environment (.env) gives the defaults; what the page's Settings form saved lies beside the kept media
+# and wins. Read on every request, so a change needs no restart.
+DEFAULTS = {
+    'pulse': os.environ.get('PULSE', 'http://192.168.200.52:8100'),         # Spark Pulse's address
+    'nodes': os.environ.get('NODES', '192.168.200.52,192.168.200.70'),      # machines whose model API may be reached
+    'model_port': os.environ.get('MODEL_PORT', '8000'),                     # the port a model is started on
+    'keep_files': os.environ.get('KEEP_FILES', '400'),                      # kept media: prune past this many files
+    'keep_gb': os.environ.get('KEEP_GB', '10'),                             # ... or past this many GiB
+}
+HOSTNAME = r'[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?'
+
+def check(raw):
+    """Settings as the server uses them, from strings; raises ValueError naming the field that is wrong."""
+    v = {k: str(raw.get(k, DEFAULTS[k])).strip() for k in DEFAULTS}
+    if not re.fullmatch(r'https?://' + HOSTNAME + r'(:\d{1,5})?/?', v['pulse']): raise ValueError('pulse: expected http://host:port')
+    nodes = [n.strip() for n in v['nodes'].split(',') if n.strip()]
+    if not nodes or not all(re.fullmatch(HOSTNAME, n) for n in nodes): raise ValueError('nodes: expected addresses separated by commas')
+    try: port, files, gb = int(v['model_port']), int(v['keep_files']), float(v['keep_gb'])
+    except ValueError: raise ValueError('model_port, keep_files and keep_gb must be numbers') from None
+    if not (0 < port < 65536 and 0 < files <= 100000 and 0 < gb <= 10000): raise ValueError('a number is out of range')
+    return {'pulse': v['pulse'].rstrip('/'), 'nodes': nodes, 'model_port': port, 'keep_files': files, 'keep_gb': gb}
+
+def settings():
+    try: saved = json.load(open(os.path.join(KEEP, 'settings.json'), encoding='utf-8'))
+    except (OSError, ValueError): saved = {}
+    try: return check({**DEFAULTS, **(saved if isinstance(saved, dict) else {})})
+    except ValueError: return check(DEFAULTS)                # a damaged file falls back to the defaults
 NAME = re.compile(r'[A-Za-z0-9_-]{1,80}\.(mp4|jpg|png)')
 TYPES = {'mp4': 'video/mp4', 'jpg': 'image/jpeg', 'png': 'image/png'}
 
@@ -35,15 +63,22 @@ def drop(name):
         except OSError: pass
 
 def prune():
-    items = kept(); total = 0
+    cfg = settings(); items = kept(); total = 0
     for i, e in enumerate(items):
         total += e['size']
-        if i >= KEEP_FILES or total > KEEP_BYTES: drop(e['name'])
+        if i >= cfg['keep_files'] or total > cfg['keep_gb'] * 2**30: drop(e['name'])
+
+RUN_ID = re.compile(r'/pulse/deployments/[0-9a-f]{6,40}')
 
 def target(method, path):
-    """The upstream URL for a request, or None when it is not one of the two things passed through."""
-    if path.startswith('/pulse/deployments') and method == 'GET':
-        return PULSE + '/api/' + path[len('/pulse/'):]
+    """The upstream URL for a request, or None when it is not one of the things passed through. Spark Pulse is asked
+    only for what the page needs: reading runs, recipes and nodes, starting a recipe, stopping one run."""
+    cfg = settings(); PULSE, NODES = cfg['pulse'], cfg['nodes']
+    if path.startswith('/pulse/'):
+        ok = (method == 'GET' and (path.startswith('/pulse/deployments') or path in ('/pulse/recipes', '/pulse/nodes'))
+              or method == 'POST' and path == '/pulse/deployments'
+              or method == 'DELETE' and RUN_ID.fullmatch(path))
+        return PULSE + '/api/' + path[len('/pulse/'):] if ok else None
     p = path.split('/', 4)                      # '', 'node', host, port, 'v1/...'
     if len(p) == 5 and p[1] == 'node' and p[2] in NODES and p[3].isdigit() and p[4].startswith('v1/'):
         return f'http://{p[2]}:{p[3]}/{p[4]}'
@@ -60,6 +95,8 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         req = urllib.request.Request(url, data=self.rfile.read(n) if n else None, method=self.command)
         if self.headers.get('Content-Type'): req.add_header('Content-Type', self.headers['Content-Type'])
+        pulse = settings()['pulse']
+        if url.startswith(pulse + '/'): req.add_header('Origin', pulse)   # Spark Pulse refuses a change from a foreign origin
         try: r = urllib.request.urlopen(req, timeout=3600)
         except urllib.error.HTTPError as e: r = e           # an error answer is still an answer to pass on
         except OSError as e: return self.reply(502, 'text/plain', f'not reachable: {url}: {e}'.encode())
@@ -90,29 +127,55 @@ class H(BaseHTTPRequestHandler):
         json.dump(meta if isinstance(meta, dict) else {}, open(path + '.json', 'w', encoding='utf-8'))
         prune(); self.reply(200, 'application/json', b'{}')
 
+    def settings(self):
+        """GET /settings: {values, defaults}. POST /settings with a JSON object saves it; an empty object goes back to the defaults."""
+        path = os.path.join(KEEP, 'settings.json')
+        if self.command == 'POST':
+            try:
+                raw = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+                if not isinstance(raw, dict): raise ValueError('expected an object')
+                if raw: check({**DEFAULTS, **raw}); json.dump({k: str(raw[k]) for k in DEFAULTS if k in raw}, open(path, 'w', encoding='utf-8'))
+                elif os.path.exists(path): os.remove(path)
+            except ValueError as e: return self.reply(400, 'text/plain', str(e).encode())
+        show = lambda c: {**c, 'nodes': ','.join(c['nodes'])}
+        self.reply(200, 'application/json', json.dumps({'values': show(settings()), 'defaults': show(check(DEFAULTS))}).encode())
+
     def route(self):
+        if self.path == '/settings' and self.command in ('GET', 'POST'): return self.settings()
         if self.path == '/keep' or self.path.startswith('/keep/') or self.path.startswith('/keep?'): return self.keep()
-        if self.command == 'DELETE': return self.reply(404, 'text/plain', b'not found')
         self.proxy()
 
     def do_GET(self):
-        if self.path in ('/', '/index.html'): return self.reply(200, 'text/html; charset=utf-8', open(PAGE, 'rb').read())
+        if self.path in ('/', '/index.html'):
+            body = open(PAGE, 'rb').read()
+            self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8'); self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store'); self.end_headers(); return self.wfile.write(body)   # always the deployed page
         self.route()
     do_POST = do_DELETE = route
     def log_message(self, *a): pass
 
 def demo():
+    import tempfile
+    global KEEP
+    KEEP = tempfile.mkdtemp(); PULSE = settings()['pulse']
     assert target('GET', '/pulse/deployments') == PULSE + '/api/deployments'
     assert target('GET', '/pulse/deployments/abc/logs?tail=50') == PULSE + '/api/deployments/abc/logs?tail=50'
-    assert target('POST', '/pulse/deployments') is None and target('DELETE', '/pulse/deployments/abc') is None
-    assert target('GET', '/pulse/settings') is None
+    assert target('POST', '/pulse/deployments') == PULSE + '/api/deployments'
+    assert target('DELETE', '/pulse/deployments/93097beccb73') == PULSE + '/api/deployments/93097beccb73'
+    assert target('DELETE', '/pulse/deployments') is None and target('DELETE', '/pulse/deployments/../models/x') is None
+    assert target('POST', '/pulse/deployments/abc123/x') is None and target('DELETE', '/pulse/recipes') is None
+    assert target('GET', '/pulse/recipes') and target('GET', '/pulse/nodes')
+    assert target('GET', '/pulse/settings') is None and target('POST', '/pulse/recipes') is None and target('POST', '/pulse/models/download') is None
     assert target('POST', '/node/192.168.200.52/8000/v1/chat/completions') == 'http://192.168.200.52:8000/v1/chat/completions'
     assert target('GET', '/node/10.0.0.1/8000/v1/models') is None          # not one of ours
     assert target('GET', '/node/192.168.200.52/8000/metrics') is None      # only the model API
     assert target('GET', '/node/192.168.200.52/80x/v1/models') is None
-    import tempfile
-    global KEEP, KEEP_FILES
-    KEEP = tempfile.mkdtemp(); KEEP_FILES = 2
+    json.dump({'keep_files': '2', 'pulse': 'http://10.1.2.3:9000/', 'nodes': '10.1.2.4'}, open(os.path.join(KEEP, 'settings.json'), 'w'))
+    assert settings()['keep_files'] == 2 and target('GET', '/pulse/nodes') == 'http://10.1.2.3:9000/api/nodes'
+    assert target('GET', '/node/10.1.2.4/8000/v1/models') and target('GET', '/node/192.168.200.52/8000/v1/models') is None
+    for bad in ({'pulse': 'ftp://x'}, {'pulse': 'http://a b'}, {'nodes': ''}, {'nodes': 'a;rm'}, {'model_port': '0'}, {'keep_gb': 'x'}):
+        try: check({**DEFAULTS, **bad}); raise AssertionError(bad)
+        except ValueError: pass
     assert NAME.fullmatch('clip_1-a.mp4') and not NAME.fullmatch('../x.mp4') and not NAME.fullmatch('a.sh') and not NAME.fullmatch('a.mp4.json')
     for i, n in enumerate(('a.mp4', 'b.jpg', 'c.png')):
         open(os.path.join(KEEP, n), 'wb').write(b'x'); json.dump({'i': i}, open(os.path.join(KEEP, n + '.json'), 'w')); os.utime(os.path.join(KEEP, n), (i, i))

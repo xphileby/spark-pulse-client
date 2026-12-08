@@ -14,6 +14,8 @@ delete what it keeps.
 - **Video:** `/v1/videos` jobs (create, poll, fetch) with a list that survives closing the tab, settings measured per model,
   and progress: the server's own percentage where it reports one (SGLang Diffusion), otherwise the step counter in the
   engine's log read through Spark Pulse (vLLM-Omni), with the stage in words.
+- **Start another model:** lists Spark Pulse's recipes that can run on the cluster and starts one from the page; a node's
+  port holds one model, so the button first says which run it will stop.
 - **Kept media:** finished clips and pictures are stored by the server (an engine forgets its clips when another model
   replaces it); at most 400 files or 10 GiB, oldest pruned.
 
@@ -24,11 +26,17 @@ delete what it keeps.
 | `index.html` | the whole page: markup, style and script, no build step |
 | `server.py` | Python standard library only: serves the page, passes requests to the nodes and to Spark Pulse (read-only), stores kept media |
 | `compose.yaml` | runs `server.py` in `python:3.13-alpine` on port 8090 with a volume for kept media |
-| `deploy.sh` | copies the three files to the serving machine and restarts the container |
+| `.env` | the default settings |
+| `deploy.sh` | copies the files to the serving machine and restarts the container |
 
 `server.py` passes through only `GET /pulse/deployments…` (to Spark Pulse's `/api/deployments…`) and
-`/node/<host>/<port>/v1/…` for hosts listed in `NODES`. Settings are environment variables in `compose.yaml`:
-`PULSE`, `NODES`, `PORT`, `KEEP`.
+`/node/<host>/<port>/v1/…` for the nodes listed in the settings, plus starting a recipe and stopping a run.
+
+## Settings
+
+Defaults are in `.env` (`PULSE`, `NODES`, `MODEL_PORT`, `KEEP_FILES`, `KEEP_GB`, and `PORT`, which is read at start only).
+The page's Settings form changes the first five without a restart; what it saves lies in the kept-media volume as
+`settings.json` and wins over `.env`. "Back to defaults" removes it.
 
 ## Work on it
 

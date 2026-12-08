@@ -21,11 +21,26 @@
   .msg.user { background: var(--soft); } .msg.assistant { border: 1px solid var(--line); }
   .msg details { opacity: .7; font-size: 13px; margin-bottom: 6px; } .msg .meta { font-size: 12px; opacity: .65; margin-top: 6px; }
   progress { width: 100%; height: 8px; }
+  #switch { margin: 6px 0; } #switch summary { cursor: pointer; font-weight: 600; }
+  #slist { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .rrow { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  .rrow:last-child { border-bottom: 0; } .rrow .what { flex: 1; min-width: 0; } .rrow .what small { display: block; opacity: .7; overflow-wrap: anywhere; }
+  .rrow button { padding: 4px 12px; font-weight: 500; white-space: nowrap; }
   [hidden] { display: none !important; }
 </style>
 <h1>Spark Pulse Client</h1>
 <div id="runs" class="row" role="group" aria-label="What the cluster is serving"></div>
 <div id="none" class="muted">Looking for what the cluster is serving…</div>
+<details id="switch">
+  <summary>Start another model</summary>
+  <div class="row">
+    <label>Kind <select id="skind"><option value="">all<option>chat<option>image<option>video</select></label>
+    <label class="wide">Find <input id="sfind" size="30" placeholder="name or model"></label>
+    <label class="wide">Node for one-node models (two-node models always take the whole cluster) <select id="snode" style="width:auto"></select></label>
+  </div>
+  <div id="slist"></div>
+</details>
+<div id="sstatus" class="status"></div>
 
 <section id="chat" hidden>
   <div id="log" aria-live="polite"></div>
@@ -83,30 +98,53 @@
   <div id="lib" class="grid"></div>
 </section>
 
+<details id="settings" style="margin-top:26px">
+  <summary style="cursor:pointer;font-weight:600">Settings</summary>
+  <form id="sf">
+    <div class="row">
+      <label class="wide">Spark Pulse address <input id="set_pulse" size="30" required></label>
+      <label class="wide">Nodes whose model API may be reached (addresses, comma-separated) <input id="set_nodes" size="36" required></label>
+      <label>Model port <input id="set_model_port" type="number" min="1" max="65535" required></label>
+      <label>Keep up to, files <input id="set_keep_files" type="number" min="1" required></label>
+      <label>Keep up to, GiB <input id="set_keep_gb" type="number" min="0.1" step="0.1" required></label>
+      <button>Save</button><button id="set_reset" type="button">Back to defaults</button>
+    </div>
+    <p class="note">Saved on the server and used at once, for everyone who opens this page. The defaults come from the <code>.env</code> file beside the server; the page's own port is set there only.</p>
+  </form>
+  <div id="set_status" class="status"></div>
+</details>
+
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const showErr = (box, e) => { box.replaceChildren(el('span', { className: 'err', textContent: e.message || String(e) })); };
 const KINDS = { chat: 'chat', image: 'image', video: 'video' };
-let runs = [], run = null;          // run: {id, name, serves, engine, base, model}
+let CFG = { model_port: 8000, nodes: '' };      // filled from /settings before anything is asked of the cluster
+const firstNode = () => CFG.nodes.split(',')[0];
+let runs = [], run = null, runsKey = '';   // run: {id, name, serves, engine, base, model}
+const LIVE_RUN = s => ['running', 'starting', 'pulling', 'queued'].includes(s);
 
 // ── what is running: asked of Spark Pulse, which knows the kind; the model name is asked of the server itself ──
 async function findRuns() {
   let list;
-  try { list = (await (await fetch('/pulse/deployments')).json()).filter(d => d.status === 'running'); }
+  try { list = (await (await fetch('/pulse/deployments')).json()).filter(d => LIVE_RUN(d.status)); }
   catch (e) { $('none').hidden = false; showErr($('none'), new Error('Spark Pulse does not answer: ' + e.message)); return; }
-  const next = list.map(d => ({ id: d.id, name: d.name || d.recipe_id, serves: d.serves || 'chat', engine: d.engine,
-    node: (d.nodes && d.nodes[0]) || '192.168.200.52', base: `/node/${(d.nodes && d.nodes[0]) || '192.168.200.52'}/${d.port}`, model: d.served_model || '' }));
-  if (JSON.stringify(next.map(r => r.id)) === JSON.stringify(runs.map(r => r.id))) return;
+  const key = JSON.stringify(list.map(d => [d.id, d.status]));
+  if (key === runsKey) return;
+  runsKey = key;
+  const next = list.filter(d => d.status === 'running').map(d => ({ id: d.id, name: d.name || d.recipe_id, serves: d.serves || 'chat', engine: d.engine,
+    node: (d.nodes && d.nodes[0]) || firstNode(), base: `/node/${(d.nodes && d.nodes[0]) || firstNode()}/${d.port}`, model: d.served_model || '' }));
   runs = next;
-  $('runs').replaceChildren(...runs.map(r => el('button', { type: 'button', textContent: `${r.name} · ${r.serves} · ${r.node}`, onclick: () => pick(r.id) })));
-  $('none').hidden = runs.length > 0;
-  if (!runs.length) $('none').textContent = 'Nothing is running on the cluster. Deploy a recipe in Spark Pulse.';
+  // a run that is still coming up is shown, but cannot be chosen until it serves
+  $('runs').replaceChildren(...runs.map(r => el('button', { type: 'button', textContent: `${r.name} · ${r.serves} · ${r.node}`, onclick: () => pick(r.id) })),
+    ...list.filter(d => d.status !== 'running').map(d => el('button', { type: 'button', disabled: true, textContent: `${d.name || d.recipe_id} · ${d.status}…` })));
+  $('none').hidden = list.length > 0;
+  if (!list.length) $('none').textContent = 'Nothing is running on the cluster. Start a model below.';
   pick(run && runs.some(r => r.id === run.id) ? run.id : runs[0] && runs[0].id);
 }
 async function pick(id) {
   run = runs.find(r => r.id === id) || null;
-  [...$('runs').children].forEach((b, i) => b.setAttribute('aria-pressed', runs[i] === run));
+  [...$('runs').children].forEach((b, i) => b.setAttribute('aria-pressed', !!run && runs[i] === run));
   for (const k of ['chat', 'image', 'video', 'other']) $(k).hidden = true;
   if (!run) return;
   if (!run.model) try { run.model = (await (await fetch(run.base + '/v1/models')).json()).data[0].id; } catch (e) {}
@@ -115,7 +153,83 @@ async function pick(id) {
   $(kind).hidden = false;
   if (kind === 'video') preset();
 }
-findRuns(); setInterval(findRuns, 10000);
+// ── settings: defaults from the server's .env, changed here, saved on the server ──
+const SET = ['pulse', 'nodes', 'model_port', 'keep_files', 'keep_gb'];
+function showSettings(d) { CFG = d.values; for (const k of SET) { $('set_' + k).value = d.values[k]; $('set_' + k).title = 'default: ' + d.defaults[k]; } }
+async function saveSettings(body) {
+  try {
+    const r = await fetch('/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(await r.text());
+    showSettings(await r.json()); $('set_status').textContent = 'Saved.'; runsKey = ''; recipes = []; findRuns(); if ($('switch').open) loadRecipes();
+  } catch (e) { showErr($('set_status'), e); }
+}
+$('sf').onsubmit = ev => { ev.preventDefault(); saveSettings(Object.fromEntries(SET.map(k => [k, $('set_' + k).value]))); };
+$('set_reset').onclick = () => saveSettings({});
+fetch('/settings').then(r => r.json()).then(showSettings).catch(() => {}).finally(() => { findRuns(); setInterval(findRuns, 10000); });
+
+// ── starting another model: Spark Pulse's recipes that can run here, started through its API. One model holds a node's
+//    port 8000, so starting on a busy node means stopping what is there; the button says what it will stop first. ──
+let recipes = [], nodes = [];
+const listOf = (d, k) => Array.isArray(d) ? d : (d && d[k]) || [];
+const twoNodes = r => r.cluster_only || (r.min_nodes || 1) >= 2;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const say = (t, err) => { $('sstatus').replaceChildren(el('span', { className: err ? 'err' : '', textContent: t })); };
+async function loadRecipes() {
+  try {
+    recipes = listOf(await (await fetch('/pulse/recipes')).json(), 'recipes').filter(r => (r.fit || {}).verdict === 'runs')
+      .sort((a, b) => (a.serves || 'chat').localeCompare(b.serves || 'chat') || a.name.localeCompare(b.name));
+    nodes = listOf(await (await fetch('/pulse/nodes')).json(), 'nodes').map(n => ({ name: n.name || n.address, address: n.address }));
+  } catch (e) { say('Could not read recipes from Spark Pulse: ' + e.message, true); return; }
+  $('snode').replaceChildren(...nodes.map(n => el('option', { value: n.address, textContent: `${n.name} (${n.address})` })));
+  renderRecipes();
+}
+function renderRecipes() {
+  const kind = $('skind').value, q = $('sfind').value.trim().toLowerCase();
+  const shown = recipes.filter(r => (!kind || (r.serves || 'chat') === kind) && (!q || (r.name + ' ' + r.model + ' ' + r.id).toLowerCase().includes(q)));
+  $('slist').replaceChildren(...(shown.length ? shown.map(r => {
+    const b = el('button', { type: 'button', textContent: 'Start' }); b.onclick = () => startRecipe(r, b);
+    const where = twoNodes(r) ? 'whole cluster: ' + nodes.map(n => n.name).join(' + ') : 'one node: ' + ((nodes.find(n => n.address === $('snode').value) || {}).name || '');
+    return el('div', { className: 'rrow' }, el('div', { className: 'what' }, `${r.name} `, el('small', { textContent: `${r.serves || 'chat'} · ${r.engine}${r.variant ? '/' + r.variant : ''} · ${where} · ${r.model}` })), b);
+  }) : [el('div', { className: 'rrow muted', textContent: 'No recipe matches.' })]));
+}
+$('skind').onchange = $('sfind').oninput = $('snode').onchange = renderRecipes;
+$('switch').ontoggle = () => { if ($('switch').open && !recipes.length) loadRecipes(); };
+const errText = async r => { const t = await r.text(); try { const d = JSON.parse(t).detail; return typeof d === 'string' ? d : d && d.missing_model ? 'the weights are not on that node: ' + JSON.stringify(d.missing_model).slice(0, 200) : JSON.stringify(d).slice(0, 400); } catch (e) { return t.slice(0, 400); } };
+async function startRecipe(r, btn) {
+  const target = twoNodes(r) ? nodes.slice(0, Math.max(2, r.min_nodes || 2)).map(n => n.address) : [$('snode').value];
+  let live; try { live = (await (await fetch('/pulse/deployments')).json()).filter(d => LIVE_RUN(d.status)); } catch (e) { return say('Spark Pulse does not answer: ' + e.message, true); }
+  const busy = live.filter(d => (d.nodes || []).some(n => target.includes(n)));
+  if (busy.length && btn.dataset.armed !== '1') {      // first click only says what would be stopped
+    btn.dataset.armed = '1'; btn.textContent = `Stop ${busy.map(d => d.name || d.recipe_id).join(', ')} and start`; return;
+  }
+  const buttons = [...$('slist').querySelectorAll('button')]; buttons.forEach(b => b.disabled = true);
+  try {
+    for (const d of busy) { say(`Stopping ${d.name || d.recipe_id}…`); const x = await fetch('/pulse/deployments/' + d.id, { method: 'DELETE' }); if (!x.ok) throw new Error('could not stop it: ' + await errText(x)); }
+    for (let i = 0; busy.length && i < 60; i++) {       // a stop is answered before the containers are gone
+      await sleep(3000); const now = await (await fetch('/pulse/deployments')).json();
+      if (!now.some(d => busy.some(b => b.id === d.id) && LIVE_RUN(d.status))) break;
+    }
+    let id = null, last = '';
+    for (let i = 0; i < 12 && !id; i++) {               // the port is released a little after the run reads stopped
+      say(`Starting ${r.name}…`);
+      const x = await fetch('/pulse/deployments', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ recipe_id: r.id, nodes: target, params: { port: +CFG.model_port } }) });
+      if (x.ok) { id = (await x.json()).id; break; }
+      last = await errText(x);
+      if (!/port|in use|still|occupied/i.test(last)) throw new Error(last);
+      await sleep(5000);
+    }
+    if (!id) throw new Error(last || 'Spark Pulse did not accept the run');
+    const t0 = Date.now();
+    for (;;) {
+      await sleep(4000); findRuns();
+      const d = await (await fetch('/pulse/deployments/' + id)).json(), sec = Math.round((Date.now() - t0) / 1000);
+      if (d.status === 'running') { say(`${r.name} is serving (ready in ${sec} s).`); runsKey = ''; await findRuns(); pick(id); break; }
+      if (!LIVE_RUN(d.status)) throw new Error(`${r.name} did not start (${d.status}): ${d.error_message || 'no reason given'}`.slice(0, 700));
+      say(`${r.name}: ${d.status}… ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
+    }
+  } catch (e) { say(e.message, true); }
+  runsKey = ''; findRuns(); renderRecipes();
+}
 
 // ── kept media: the server stores finished clips and pictures, since an engine forgets them when it is replaced ──
 const safe = t => String(t).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 70);

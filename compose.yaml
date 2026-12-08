@@ -3,11 +3,9 @@ services:
   studio:
     image: python:3.13-alpine
     restart: unless-stopped
-    ports: ["8090:8090"]
+    ports: ["${PORT:-8090}:${PORT:-8090}"]
     volumes: [".:/app:ro", "kept:/data"]
-    environment:
-      PULSE: http://192.168.200.52:8100
-      NODES: 192.168.200.52,192.168.200.70
+    env_file: [.env]
     command: python /app/server.py
 volumes:
   kept:
