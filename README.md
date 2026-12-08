@@ -184,4 +184,5 @@ It follows the system's light or dark setting.
 
 ## Licence
 
-No licence has been chosen yet; until one is, all rights are reserved by the author.
+MIT, the same as Spark Pulse: see [LICENSE](LICENSE). Not affiliated with NVIDIA; NVIDIA and DGX are trademarks of
+NVIDIA Corporation.
