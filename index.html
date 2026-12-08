@@ -1,90 +1,290 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Spark images</title>
+<title>Spark Client</title>
 <style>
-  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 7%, transparent); }
   body { font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 20px; }
-  h1 { font-size: 18px; margin: 0 0 4px; } #model { opacity: .75; margin-bottom: 16px; }
+  h1 { font-size: 18px; margin: 0 0 10px; }
   textarea, input, select, button { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
   textarea { width: 100%; box-sizing: border-box; min-height: 84px; resize: vertical; }
   .row { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; align-items: end; }
-  label { display: grid; gap: 3px; font-size: 13px; } label input, label select { width: 110px; }
-  button { cursor: pointer; padding: 8px 18px; font-weight: 600; } button:disabled { opacity: .5; cursor: wait; }
-  #status { min-height: 1.4em; margin: 6px 0 14px; } .err { color: #c0392b; white-space: pre-wrap; }
-  #out { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
-  figure { margin: 0; } figure img { width: 100%; border-radius: 8px; display: block; }
+  label { display: grid; gap: 3px; font-size: 13px; } label input, label select { width: 110px; } label.wide input { width: auto; }
+  button { cursor: pointer; padding: 8px 18px; font-weight: 600; } button:disabled { opacity: .5; cursor: default; }
+  #runs button { font-weight: 500; padding: 6px 12px; } #runs button[aria-pressed=true] { background: var(--soft); border-color: currentColor; }
+  .muted { opacity: .75; } .err { color: #c0392b; white-space: pre-wrap; } .note { font-size: 13px; opacity: .8; margin: 4px 0 0; }
+  .status { min-height: 1.4em; margin: 6px 0 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  figure { margin: 0; } figure img, figure video { width: 100%; border-radius: 8px; display: block; background: var(--soft); }
   figcaption { font-size: 12.5px; opacity: .8; margin-top: 4px; overflow-wrap: anywhere; }
+  #log { display: grid; gap: 10px; margin: 12px 0; }
+  .msg { padding: 9px 12px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .msg.user { background: var(--soft); } .msg.assistant { border: 1px solid var(--line); }
+  .msg details { opacity: .7; font-size: 13px; margin-bottom: 6px; } .msg .meta { font-size: 12px; opacity: .65; margin-top: 6px; }
+  progress { width: 100%; height: 8px; }
+  [hidden] { display: none !important; }
 </style>
-<h1>Spark images</h1>
-<div id="model">looking for the running model…</div>
-<form id="f">
-  <textarea id="prompt" placeholder="Describe the picture" required></textarea>
-  <div class="row">
-    <label>Size <select id="size"><option>1024x1024<option>1344x768<option>768x1344<option>1536x1024<option>1024x1536<option>512x512</select></label>
-    <label>Steps <input id="steps" type="number" min="1" max="100" placeholder="default"></label>
-    <label>Guidance <input id="guidance" type="number" step="0.1" min="0" placeholder="default"></label>
-    <label>Seed <input id="seed" type="number" placeholder="random"></label>
-    <label>Pictures <input id="n" type="number" min="1" max="8" value="1"></label>
-    <label>Edit this picture (optional) <input id="image" type="file" accept="image/*" style="width:auto"></label>
-    <button id="go">Generate</button>
-  </div>
-</form>
-<div id="status"></div>
-<div id="out"></div>
+<h1>Spark Client</h1>
+<div id="runs" class="row" role="group" aria-label="What the cluster is serving"></div>
+<div id="none" class="muted">Looking for what the cluster is serving…</div>
+
+<section id="chat" hidden>
+  <div id="log" aria-live="polite"></div>
+  <form id="cf">
+    <textarea id="cprompt" placeholder="Message" required></textarea>
+    <div class="row">
+      <label class="wide">System prompt (optional) <input id="csys" size="34"></label>
+      <label>Max tokens <input id="cmax" type="number" min="1" value="2000"></label>
+      <label class="wide"><span><input id="cnothink" type="checkbox" style="width:auto"> Thinking off</span></label>
+      <label class="wide">Picture (optional) <input id="cimg" type="file" accept="image/*"></label>
+      <button id="csend">Send</button><button id="cstop" type="button" disabled>Stop</button><button id="cclear" type="button">Clear</button>
+    </div>
+  </form>
+</section>
+
+<section id="image" hidden>
+  <form id="if">
+    <textarea id="iprompt" placeholder="Describe the picture" required></textarea>
+    <div class="row">
+      <label>Size <select id="isize"><option>1024x1024<option>1344x768<option>768x1344<option>1536x1024<option>1024x1536<option>512x512</select></label>
+      <label>Steps <input id="isteps" type="number" min="1" max="100" placeholder="default"></label>
+      <label>Guidance <input id="iguidance" type="number" step="0.1" min="0" placeholder="default"></label>
+      <label>Seed <input id="iseed" type="number" placeholder="random"></label>
+      <label>Pictures <input id="in" type="number" min="1" max="8" value="1"></label>
+      <label class="wide">Edit this picture (optional) <input id="ifile" type="file" accept="image/*"></label>
+      <button id="igo">Generate</button>
+    </div>
+  </form>
+  <div id="istatus" class="status"></div>
+  <div id="iout" class="grid"></div>
+</section>
+
+<section id="video" hidden>
+  <form id="vf">
+    <textarea id="vprompt" placeholder="Describe the clip: a subject and what moves" required></textarea>
+    <div class="row">
+      <label>Size <input id="vsize" placeholder="default"></label>
+      <label>Seconds <input id="vseconds" type="number" min="1" max="30" placeholder="default"></label>
+      <label>Frames <input id="vframes" type="number" min="1" placeholder="default"></label>
+      <label>Frames/s <input id="vfps" type="number" min="1" placeholder="default"></label>
+      <label>Steps <input id="vsteps" type="number" min="1" max="100" placeholder="default"></label>
+      <label class="wide">Start from this picture (optional) <input id="vfile" type="file" accept="image/*"></label>
+      <button id="vgo">Queue clip</button>
+    </div>
+    <p id="vnote" class="note"></p>
+  </form>
+  <div id="vstatus" class="status"></div>
+  <div id="vjobs" class="grid"></div>
+</section>
+
+<section id="other" hidden class="muted"></section>
+
 <script>
 const $ = id => document.getElementById(id);
-let model = null;
-async function findModel() {
-  try {
-    const d = await (await fetch('/v1/models')).json();
-    model = d.data[0].id; $('model').textContent = 'Running on the cluster: ' + model;
-  } catch (e) { model = null; $('model').innerHTML = '<span class="err">No model answers on the cluster. Deploy an image recipe in Spark Pulse.</span>'; }
-}
-findModel(); setInterval(findModel, 15000);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const showErr = (box, e) => { box.replaceChildren(el('span', { className: 'err', textContent: e.message || String(e) })); };
+const KINDS = { chat: 'chat', image: 'image', video: 'video' };
+let runs = [], run = null;          // run: {id, name, serves, engine, base, model}
 
-// One request per picture: the engines differ on `n`, and separate requests give a time for each.
-async function one() {
+// ── what is running: asked of Spark Pulse, which knows the kind; the model name is asked of the server itself ──
+async function findRuns() {
+  let list;
+  try { list = (await (await fetch('/pulse/deployments')).json()).filter(d => d.status === 'running'); }
+  catch (e) { $('none').hidden = false; showErr($('none'), new Error('Spark Pulse does not answer: ' + e.message)); return; }
+  const next = list.map(d => ({ id: d.id, name: d.name || d.recipe_id, serves: d.serves || 'chat', engine: d.engine,
+    node: (d.nodes && d.nodes[0]) || '192.168.200.52', base: `/node/${(d.nodes && d.nodes[0]) || '192.168.200.52'}/${d.port}`, model: d.served_model || '' }));
+  if (JSON.stringify(next.map(r => r.id)) === JSON.stringify(runs.map(r => r.id))) return;
+  runs = next;
+  $('runs').replaceChildren(...runs.map(r => el('button', { type: 'button', textContent: `${r.name} · ${r.serves} · ${r.node}`, onclick: () => pick(r.id) })));
+  $('none').hidden = runs.length > 0;
+  if (!runs.length) $('none').textContent = 'Nothing is running on the cluster. Deploy a recipe in Spark Pulse.';
+  pick(run && runs.some(r => r.id === run.id) ? run.id : runs[0] && runs[0].id);
+}
+async function pick(id) {
+  run = runs.find(r => r.id === id) || null;
+  [...$('runs').children].forEach((b, i) => b.setAttribute('aria-pressed', runs[i] === run));
+  for (const k of ['chat', 'image', 'video', 'other']) $(k).hidden = true;
+  if (!run) return;
+  if (!run.model) try { run.model = (await (await fetch(run.base + '/v1/models')).json()).data[0].id; } catch (e) {}
+  const kind = KINDS[run.serves];
+  if (!kind) { $('other').hidden = false; $('other').textContent = `This run serves ${run.serves}; the client has no form for it.`; return; }
+  $(kind).hidden = false;
+  if (kind === 'video') preset();
+}
+findRuns(); setInterval(findRuns, 10000);
+
+// ── chat ──
+let history = [], aborter = null;
+const fileData = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
+function bubble(role) { const b = el('div', { className: 'msg ' + role }); $('log').append(b); b.scrollIntoView({ block: 'end' }); return b; }
+$('cclear').onclick = () => { history = []; $('log').replaceChildren(); };
+$('cstop').onclick = () => aborter && aborter.abort();
+$('cprompt').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('cf').requestSubmit(); } };
+$('cf').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  const text = $('cprompt').value, pic = $('cimg').files[0];
+  const content = pic ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: await fileData(pic) } }] : text;
+  history.push({ role: 'user', content }); bubble('user').textContent = text + (pic ? `\n[picture: ${pic.name}]` : '');
+  $('cprompt').value = ''; $('cimg').value = '';
+  const body = { model: run.model, stream: true, stream_options: { include_usage: true }, max_tokens: +$('cmax').value || 2000,
+    messages: [...($('csys').value ? [{ role: 'system', content: $('csys').value }] : []), ...history] };
+  if ($('cnothink').checked) body.chat_template_kwargs = { enable_thinking: false };
+  const b = bubble('assistant'), think = el('details', {}, el('summary', { textContent: 'Thinking' })), thinkText = el('div'), out = el('div'), meta = el('div', { className: 'meta' });
+  think.append(thinkText); think.hidden = true; b.append(think, out, meta);
+  $('csend').disabled = true; $('cstop').disabled = false; aborter = new AbortController();
+  const t0 = performance.now(); let tFirst = 0, answer = '', usage = null;
+  try {
+    const r = await fetch(run.base + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: aborter.signal });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+    const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const { value, done } = await rd.read(); if (done) break;
+      buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue; const d = line.slice(5).trim(); if (d === '[DONE]') continue;
+        let j; try { j = JSON.parse(d); } catch (e) { continue; }
+        if (j.usage) usage = j.usage;
+        const delta = j.choices && j.choices[0] && j.choices[0].delta; if (!delta) continue;
+        const th = delta.reasoning_content || delta.reasoning;
+        if ((th || delta.content) && !tFirst) tFirst = performance.now();     // thinking tokens are counted in the usage too
+        if (th) { think.hidden = false; thinkText.textContent += th; }
+        if (delta.content) { answer += delta.content; out.textContent = answer; }
+      }
+    }
+  } catch (e) { if (e.name !== 'AbortError') showErr(meta, e); else meta.textContent = 'stopped'; }
+  if (answer) history.push({ role: 'assistant', content: answer });
+  if (usage && tFirst) { const s = (performance.now() - tFirst) / 1000;
+    meta.textContent = `${usage.completion_tokens} tokens in ${((performance.now() - t0) / 1000).toFixed(1)} s · first after ${((tFirst - t0) / 1000).toFixed(1)} s · ${(usage.completion_tokens / Math.max(s, .01)).toFixed(1)} tokens/s · prompt ${usage.prompt_tokens}`; }
+  $('csend').disabled = false; $('cstop').disabled = true; aborter = null; b.scrollIntoView({ block: 'end' });
+};
+
+// ── pictures: one request per picture, because the engines differ on `n` and each gets its own time ──
+async function onePicture() {
   // the engines repeat the same picture when no seed is sent, so an empty field means a new seed each time
-  const opt = { steps: $('steps').value, guidance: $('guidance').value, seed: $('seed').value || String(Math.floor(Math.random() * 2**31)) };
-  const file = $('image').files[0]; let r;
+  const opt = { steps: $('isteps').value, guidance: $('iguidance').value, seed: $('iseed').value || String(Math.floor(Math.random() * 2 ** 31)) };
+  const file = $('ifile').files[0]; let r;
   if (file) {
     const fd = new FormData();
-    fd.append('model', model); fd.append('prompt', $('prompt').value); fd.append('image', file); fd.append('response_format', 'b64_json');
+    fd.append('model', run.model); fd.append('prompt', $('iprompt').value); fd.append('image', file); fd.append('response_format', 'b64_json');
     if (opt.steps) fd.append('num_inference_steps', opt.steps);
     if (opt.guidance) fd.append('guidance_scale', opt.guidance);
-    if (opt.seed) fd.append('seed', opt.seed);
-    r = await fetch('/v1/images/edits', { method: 'POST', body: fd });
+    fd.append('seed', opt.seed);
+    r = await fetch(run.base + '/v1/images/edits', { method: 'POST', body: fd });
   } else {
-    const body = { model, prompt: $('prompt').value, size: $('size').value, response_format: 'b64_json' };
+    const body = { model: run.model, prompt: $('iprompt').value, size: $('isize').value, response_format: 'b64_json', seed: +opt.seed };
     if (opt.steps) body.num_inference_steps = +opt.steps;
     if (opt.guidance) body.guidance_scale = +opt.guidance;
-    if (opt.seed) body.seed = +opt.seed;
-    r = await fetch('/v1/images/generations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    r = await fetch(run.base + '/v1/images/generations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   }
   const text = await r.text();
   if (!r.ok) throw new Error(r.status + ' ' + text.slice(0, 600));
   const b64 = JSON.parse(text).data[0].b64_json;
   return ['data:image/' + (b64.startsWith('/9j/') ? 'jpeg' : 'png') + ';base64,' + b64, opt.seed];
 }
-
-$('f').onsubmit = async ev => {
-  ev.preventDefault();
-  if (!model) return;
-  $('go').disabled = true; const n = +$('n').value || 1;
+$('if').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  $('igo').disabled = true; const n = +$('in').value || 1;
   try {
     for (let i = 1; i <= n; i++) {
-      const t0 = performance.now(); $('status').textContent = `Picture ${i} of ${n}…`;
-      const [src, seed] = await one(); const sec = ((performance.now() - t0) / 1000).toFixed(1);
-      const fig = document.createElement('figure');
-      const a = document.createElement('a'); a.href = src; a.download = 'spark-' + Date.now() + (src.includes('jpeg') ? '.jpg' : '.png');
-      const img = document.createElement('img'); img.src = src; img.alt = $('prompt').value; a.append(img);
-      const cap = document.createElement('figcaption');
-      cap.textContent = `${sec} s · ${model}${$('image').files[0] ? ' · edit' : ' · ' + $('size').value}${$('steps').value ? ' · ' + $('steps').value + ' steps' : ''} · seed ${seed} · ${$('prompt').value}`;
-      fig.append(a, cap); $('out').prepend(fig);
+      const t0 = performance.now(); $('istatus').textContent = `Picture ${i} of ${n}…`;
+      const [src, seed] = await onePicture(); const sec = ((performance.now() - t0) / 1000).toFixed(1);
+      const a = el('a', { href: src, download: 'spark-' + Date.now() + (src.includes('jpeg') ? '.jpg' : '.png') }, el('img', { src, alt: $('iprompt').value }));
+      const cap = `${sec} s · ${run.model}${$('ifile').files[0] ? ' · edit' : ' · ' + $('isize').value}${$('isteps').value ? ' · ' + $('isteps').value + ' steps' : ''} · seed ${seed} · ${$('iprompt').value}`;
+      $('iout').prepend(el('figure', {}, a, el('figcaption', { textContent: cap })));
     }
-    $('status').textContent = 'Done. Click a picture to save it.';
-  } catch (e) { $('status').innerHTML = ''; const s = document.createElement('span'); s.className = 'err'; s.textContent = e.message; $('status').append(s); }
-  $('go').disabled = false;
+    $('istatus').textContent = 'Done. Click a picture to save it.';
+  } catch (e) { showErr($('istatus'), e); }
+  $('igo').disabled = false;
 };
+
+// ── video: a clip is a job (create, poll, fetch). Jobs are kept in the browser, so the tab can be closed meanwhile. ──
+// What was measured on a GB10 for each model, as a starting point; every field can be changed. `expect` is seconds.
+const PRESETS = [
+  { match: 'LTX-2.5', size: '1280x704', seconds: 5, expect: 70, note: 'LTX-2.5: 5 s with sound in about 70 s; 10 s in about 160 s.' },
+  { match: 'TI2V-5B', size: '1280x704', seconds: 3, steps: 20, expect: 170, note: 'Wan 2.2 TI2V-5B: 3 s at 20 steps is a draft in about 3 min; clear Steps for the full 50 (6 to 7 min).' },
+  { match: 'A14B', engine: 'vllm-omni', size: '832x480', seconds: 5, steps: 40, expect: 3050, note: 'Wan 2.2 14B on vLLM-Omni: seconds are 24 frames each here; 5 s took about 51 min.' },
+  { match: 'A14B', size: '832x480', frames: 81, fps: 16, steps: 40, expect: 1740, note: 'Wan 2.2 14B: 81 frames at 16 per second (5 s) took about 29 min. I2V needs a start picture.' },
+];
+const presetFor = () => PRESETS.find(p => run.model.includes(p.match) && (!p.engine || p.engine === run.engine)) || {};
+function preset() {
+  const p = presetFor();
+  $('vsize').value = p.size || ''; $('vseconds').value = p.seconds || ''; $('vframes').value = p.frames || ''; $('vfps').value = p.fps || ''; $('vsteps').value = p.steps || '';
+  $('vnote').textContent = p.note || 'No measured settings for this model: empty fields are left to the server.';
+  renderJobs();
+}
+const JOBS = 'spark-client-video-jobs';
+const jobs = () => JSON.parse(localStorage.getItem(JOBS) || '[]');
+const saveJobs = j => localStorage.setItem(JOBS, JSON.stringify(j.slice(0, 12)));
+const LIVE = s => s === 'queued' || s === 'in_progress';
+const clips = {};                       // job id -> object URL of its mp4, fetched once
+
+$('vf').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  const fd = new FormData(), f = { size: $('vsize').value, seconds: $('vseconds').value, num_frames: $('vframes').value, fps: $('vfps').value, num_inference_steps: $('vsteps').value };
+  fd.append('model', run.model); fd.append('prompt', $('vprompt').value);
+  for (const [k, v] of Object.entries(f)) if (v) fd.append(k, v);
+  if ($('vfile').files[0]) fd.append('input_reference', $('vfile').files[0]);
+  $('vgo').disabled = true; $('vstatus').textContent = 'Sending…';
+  try {
+    const r = await fetch(run.base + '/v1/videos', { method: 'POST', body: fd }); const text = await r.text();
+    if (!r.ok) throw new Error(r.status + ' ' + text.slice(0, 600));
+    const j = JSON.parse(text);
+    saveJobs([{ id: j.id, base: run.base, run: run.id, model: run.model, prompt: $('vprompt').value, t0: Date.now(), status: j.status || 'queued',
+      what: Object.entries(f).filter(e => e[1]).map(e => e.join('=')).join(' ') + ($('vfile').files[0] ? ' +picture' : ''), expect: presetFor().expect || 0 }, ...jobs()]);
+    $('vstatus').textContent = 'Queued. The server works on one clip at a time; this tab can be closed and opened again.';
+    renderJobs();
+  } catch (e) { showErr($('vstatus'), e); }
+  $('vgo').disabled = false;
+};
+
+// The API's own `progress` is used when the server fills it; otherwise the step counter in the engine's log, read
+// through Spark Pulse, when this is the only clip being made (the log does not say which job a step belongs to).
+async function stepFromLog(job) {
+  try {
+    const t = (await (await fetch(`/pulse/deployments/${job.run}/logs?lines=60`)).json()).logs || '';
+    const m = [...t.matchAll(/(\d+)\/(\d+) \[/g)].pop();
+    return m && +m[2] > 1 ? Math.round(100 * +m[1] / +m[2]) : null;
+  } catch (e) { return null; }
+}
+async function pollJobs() {
+  const all = jobs(); let changed = false;
+  const live = all.filter(j => LIVE(j.status));
+  for (const j of live) {
+    try {
+      const r = await fetch(`${j.base}/v1/videos/${j.id}`);
+      if (r.status === 404) { j.status = 'gone'; j.error = 'the server no longer knows this job (it was restarted)'; changed = true; continue; }
+      const d = await r.json(), was = j.status + '|' + j.progress;
+      j.status = d.status || j.status; j.progress = +d.progress || 0;
+      if (d.error) j.error = typeof d.error === 'string' ? d.error : JSON.stringify(d.error).slice(0, 300);
+      if (!LIVE(j.status)) j.took = Math.round((Date.now() - j.t0) / 1000);
+      if (j.status === 'in_progress' && !j.progress && live.filter(x => x.status === 'in_progress').length === 1) { const p = await stepFromLog(j); if (p != null) { j.progress = p; j.fromLog = true; } }
+      if (was !== j.status + '|' + j.progress) changed = true;
+    } catch (e) { /* the engine may be busy or restarting: ask again next time */ }
+  }
+  if (changed) saveJobs(all);
+  renderJobs();
+}
+function renderJobs() {
+  if ($('video').hidden) return;
+  $('vjobs').replaceChildren(...jobs().map(j => {
+    const sec = j.took || Math.round((Date.now() - j.t0) / 1000), mmss = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    const cap = el('figcaption', { textContent: `${j.status} · ${mmss}${j.expect && LIVE(j.status) ? ' of about ' + Math.round(j.expect / 60 * 10) / 10 + ' min' : ''} · ${j.model} · ${j.what} · ${j.prompt}` });
+    const fig = el('figure');
+    if (j.status === 'completed') {
+      const v = el('video', { controls: true, loop: true, playsInline: true });
+      if (clips[j.id]) v.src = clips[j.id];
+      else fetch(`${j.base}/v1/videos/${j.id}/content`).then(r => r.ok ? r.blob() : Promise.reject(new Error(r.status))).then(b => { clips[j.id] = URL.createObjectURL(b); v.src = clips[j.id]; })
+        .catch(e => { cap.textContent += ' · the clip is no longer on the server (' + e.message + ')'; });
+      fig.append(v, el('a', { textContent: 'Save', download: `spark-${j.id}.mp4`, onclick: ev => { if (clips[j.id]) ev.target.href = clips[j.id]; else ev.preventDefault(); }, href: '#' }));
+    } else if (LIVE(j.status)) {
+      const p = el('progress', { max: 100 });
+      const shown = j.progress || (j.expect ? Math.min(95, Math.round(100 * sec / j.expect)) : 0);
+      if (shown) p.value = shown;
+      fig.append(p, el('div', { className: 'note', textContent: j.progress ? `${j.progress}% ${j.fromLog ? '(steps, from the engine log)' : '(reported by the server)'}` : j.expect ? 'no progress reported: the bar follows the expected time' : 'no progress reported' }));
+    } else fig.append(el('div', { className: 'err', textContent: j.error || j.status }));
+    fig.append(cap, el('button', { type: 'button', textContent: 'Forget', style: 'padding:2px 8px;font-weight:400;font-size:12px', onclick: () => { saveJobs(jobs().filter(x => x.id !== j.id)); renderJobs(); } }));
+    return fig;
+  }));
+}
+setInterval(pollJobs, 5000);
 </script>
 </html>
