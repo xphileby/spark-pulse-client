@@ -23,6 +23,8 @@ Spark Pulse Client
 - Lamp: filled pine for serving, pulsing brass for coming up, red for failed. The pulse is the page's only animation and
   stops under `prefers-reduced-motion`.
 - The selected channel carries a brass bar on its left edge. No other element uses brass as a fill.
+- Each plate has a quiet **Stop** at its right. It turns red on hover and on the first click, which only arms it and says
+  what would be lost (a clip in the making); the second click stops the run. Left armed, it goes back after 6 seconds.
 
 ## Colour
 

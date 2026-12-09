@@ -24,7 +24,10 @@ The strip under the title shows every run Spark Pulse reports, one plate per run
 | red | it failed |
 
 Each plate names the run, what it serves and the nodes it occupies. Pick one, and the first tab becomes the form for
-its kind: **Chat**, **Pictures** or **Video**. With runs on different nodes at the same time (say, a chat model on one
+its kind: **Chat**, **Pictures** or **Video**.
+
+**Stop** on a plate stops that run. The first click only arms it, and names any clip still being made on it, which
+would be lost; the second click stops it. With runs on different nodes at the same time (say, a chat model on one
 node and a picture model on the other) there is a plate for each, and you switch between them. The strip is read again
 every ten seconds, so a model started or stopped elsewhere shows up by itself.
 
@@ -83,8 +86,9 @@ would run:
 
 - **Whole cluster** for a recipe that needs two or more nodes.
 - **A node to choose** for a one-node recipe, offering only the nodes that hold its weights.
-- **Greyed out with the reason** when it cannot start: the weights are on no node, or (with Spark Pulse versions
-  before node-held models) not on the node Spark Pulse itself runs on.
+- **Greyed out with the reason** when it cannot start: its weights are on no node, or (for a recipe that takes the
+  whole cluster) missing on one of them. Spark Pulse versions before node-held models (2.9 and older) also refuse
+  weights that are not on the node Spark Pulse itself runs on; this client assumes a newer one.
 
 Where the weights are is asked of Spark Pulse (`/api/models/{id}/presence`), not guessed.
 
