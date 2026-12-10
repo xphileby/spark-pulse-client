@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Spark Pulse Client: one page that talks to whatever the cluster is serving (chat, pictures, video).
+"""Spark Pulse Client: one page that talks to whatever the cluster is serving (chat, pictures, video, speech,
+transcription, music).
 
 Serves index.html and passes three things through, so the browser needs no CORS:
   /pulse/deployments...           to Spark Pulse's /api/deployments...: GET (what runs, where, its log), POST to start a
                                   recipe and DELETE /pulse/deployments/<id> to stop a run
   /pulse/recipes, /pulse/nodes    GET only: what can be started, and on which machines
   /pulse/models/<id>/presence     GET only: which nodes hold a model's weights
-  /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES
-It also keeps finished clips and pictures under /keep (a folder on this machine), because an engine forgets its clips
-when another model replaces it.
+  /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES. Also .../release_task and
+                                  .../query_result, the two calls of ACE-Step's song jobs, which sit outside /v1
+It also keeps finished clips, pictures, recordings and transcripts under /keep (a folder on this machine), because an
+engine forgets its results when another model replaces it.
 Replies are streamed as they arrive: a chat answer is server-sent events, a clip is megabytes."""
 import collections, json, os, re, threading, time, urllib.parse, urllib.request, urllib.error
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -44,8 +46,8 @@ def settings():
     except (OSError, ValueError): saved = {}
     try: return check({**DEFAULTS, **(saved if isinstance(saved, dict) else {})})
     except ValueError: return check(DEFAULTS)                # a damaged file falls back to the defaults
-NAME = re.compile(r'[A-Za-z0-9_-]{1,80}\.(mp4|jpg|png)')
-TYPES = {'mp4': 'video/mp4', 'jpg': 'image/jpeg', 'png': 'image/png'}
+NAME = re.compile(r'[A-Za-z0-9_-]{1,80}\.(mp4|jpg|png|wav|txt)')
+TYPES = {'mp4': 'video/mp4', 'jpg': 'image/jpeg', 'png': 'image/png', 'wav': 'audio/wav', 'txt': 'text/plain; charset=utf-8'}
 
 def kept():
     """Kept media, newest first: [{name, size, time, meta}]. meta is whatever the page stored beside the file."""
@@ -69,6 +71,7 @@ def prune():
         total += e['size']
         if i >= cfg['keep_files'] or total > cfg['keep_gb'] * 2**30: drop(e['name'])
 
+ACE_JOBS = ('release_task', 'query_result')             # ACE-Step's song jobs: start one, ask how it is going
 RUN_ID = re.compile(r'/pulse/deployments/[0-9a-f]{6,40}')
 
 # Telemetry: Spark Pulse answers /api/memory with each node's figures now (its agent reads them), and keeps no history of
@@ -113,7 +116,7 @@ def target(method, path):
               or method == 'DELETE' and RUN_ID.fullmatch(path))
         return PULSE + '/api/' + path[len('/pulse/'):] if ok else None
     p = path.split('/', 4)                      # '', 'node', host, port, 'v1/...'
-    if len(p) == 5 and p[1] == 'node' and p[2] in NODES and p[3].isdigit() and p[4].startswith('v1/'):
+    if len(p) == 5 and p[1] == 'node' and p[2] in NODES and p[3].isdigit() and (p[4].startswith('v1/') or p[4] in ACE_JOBS):
         return f'http://{p[2]}:{p[3]}/{p[4]}'
     return None
 
@@ -145,7 +148,7 @@ class H(BaseHTTPRequestHandler):
         """GET /keep lists; GET /keep/<name> serves; POST /keep/<name>?meta=<json> stores the body; DELETE /keep/<name> removes."""
         u = urllib.parse.urlsplit(self.path); name = u.path[len('/keep/'):]
         if self.command == 'GET' and not name: return self.reply(200, 'application/json', json.dumps(kept()).encode())
-        if not NAME.fullmatch(name): return self.reply(400, 'text/plain', b'name must be letters, digits, - or _ and end in .mp4, .jpg or .png')
+        if not NAME.fullmatch(name): return self.reply(400, 'text/plain', b'name must be letters, digits, - or _ and end in .mp4, .jpg, .png, .wav or .txt')
         path = os.path.join(KEEP, name)
         if self.command == 'GET':
             try: return self.reply(200, TYPES[name.rsplit('.', 1)[1]], open(path, 'rb').read())
@@ -214,6 +217,10 @@ def demo():
     assert target('GET', '/node/10.0.0.1/8000/v1/models') is None          # not one of ours
     assert target('GET', '/node/127.0.0.1/8000/metrics') is None      # only the model API
     assert target('GET', '/node/127.0.0.1/80x/v1/models') is None
+    assert target('POST', '/node/127.0.0.1/8001/release_task') == 'http://127.0.0.1:8001/release_task'   # ACE-Step's jobs
+    assert target('POST', '/node/127.0.0.1/8001/query_result') and target('GET', '/node/127.0.0.1/8001/v1/audio?path=/a.wav')
+    assert target('POST', '/node/127.0.0.1/8001/release_task/x') is None and target('GET', '/node/127.0.0.1/8001/health') is None
+    assert NAME.fullmatch('speech-1.wav') and NAME.fullmatch('heard-1.txt') and not NAME.fullmatch('x.wav.json')
     json.dump({'keep_files': '2', 'pulse': 'http://10.1.2.3:9000/', 'nodes': '10.1.2.4'}, open(os.path.join(KEEP, 'settings.json'), 'w'))
     assert settings()['keep_files'] == 2 and target('GET', '/pulse/nodes') == 'http://10.1.2.3:9000/api/nodes'
     assert target('GET', '/node/10.1.2.4/8000/v1/models') and target('GET', '/node/127.0.0.1/8000/v1/models') is None

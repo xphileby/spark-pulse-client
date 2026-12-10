@@ -84,6 +84,8 @@
   figure { margin: 0; } figure img, figure video { width: 100%; display: block; border-radius: 6px; background: var(--sheet); border: 1px solid var(--line); }
   figure .acts { display: flex; gap: 8px; margin-top: 8px; }
   progress { width: 100%; height: 6px; accent-color: var(--brass); }
+  figure audio { width: 100%; display: block; }
+  figure pre.heard { margin: 0; padding: 10px 12px; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 var(--ui); max-height: 320px; overflow: auto; }
 
   /* models table */
   .scroll { overflow-x: auto; }
@@ -173,17 +175,66 @@
     <div id="vjobs" class="grid"></div>
   </div>
 
+  <div id="speech" hidden>
+    <form id="sp">
+      <textarea id="stext" placeholder="Text to say" aria-label="Text to say" required></textarea>
+      <div class="fields">
+        <label>Language <select id="slang"><option value="">model's guess<option>English<option>Russian<option>German<option>French<option>Spanish<option>Italian<option>Portuguese<option>Chinese<option>Japanese<option>Korean</select></label>
+        <label>Voice <select id="svoice"><option value="">model's default</select></label>
+        <label class="wide">How to say it <input id="sinstr" size="24" placeholder="calm, slow, cheerful…"></label>
+      </div>
+      <div class="fields">
+        <label class="wide">Copy this voice, 3–10 s <input id="sref" type="file" accept="audio/*"></label>
+        <label class="wide">What is said in it <input id="sreftext" size="32" placeholder="the words of the recording"></label>
+        <span class="push"><button class="btn go" id="sgo">Say it</button></span>
+      </div>
+      <p id="snote" class="hint"></p>
+    </form>
+    <div id="sstatus2" class="line"></div>
+    <div id="sout" class="grid"></div>
+  </div>
+
+  <div id="transcription" hidden>
+    <form id="tf">
+      <div class="fields" style="margin-top:0">
+        <label class="wide">Recording <input id="tfile" type="file" accept="audio/*,video/*"></label>
+        <span><button class="btn" id="trec" type="button">Record</button></span>
+        <label>Language <select id="tlang"><option value="">model's guess<option value="en">English<option value="ru">Russian<option value="uk">Ukrainian<option value="de">German<option value="fr">French<option value="es">Spanish<option value="it">Italian<option value="pt">Portuguese<option value="pl">Polish<option value="zh">Chinese<option value="ja">Japanese<option value="ko">Korean</select></label>
+        <label class="check" id="tspkbox" hidden><input id="tspk" type="checkbox">Who said what</label>
+        <span class="push"><button class="btn go" id="tgo">Transcribe</button></span>
+      </div>
+      <p id="tnote" class="hint"></p>
+    </form>
+    <div id="tstatus" class="line"></div>
+    <div id="tout" class="grid"></div>
+  </div>
+
+  <div id="music" hidden>
+    <form id="mf">
+      <textarea id="mdesc" placeholder="Describe the song: genre, instruments, voice, tempo" aria-label="Describe the song" required></textarea>
+      <textarea id="mlyrics" placeholder="Lyrics, with [Verse] and [Chorus] on their own lines. Empty for an instrumental." aria-label="Lyrics"></textarea>
+      <div class="fields">
+        <label>Seconds <input id="msec" type="number" min="5" max="300" value="30"></label>
+        <label>Sung in <select id="mlang"><option value="en">English<option value="ru">Russian<option value="de">German<option value="fr">French<option value="es">Spanish<option value="it">Italian<option value="zh">Chinese<option value="ja">Japanese<option value="ko">Korean</select></label>
+        <span class="push"><button class="btn go" id="mgo">Make the song</button></span>
+      </div>
+      <p id="mnote" class="hint"></p>
+    </form>
+    <div id="mstatus" class="line"></div>
+    <div id="mout" class="grid"></div>
+  </div>
+
   <p id="other" hidden class="hint"></p>
 
   <section id="library">
-    <h2>Kept clips and pictures <small id="libcount" class="fig"></small></h2>
+    <h2>Kept results <small id="libcount" class="fig"></small></h2>
     <div id="lib" class="grid"></div>
   </section>
 </section>
 
 <section id="p-models" role="tabpanel" aria-labelledby="t-models" hidden>
   <div class="fields" style="margin-top:0">
-    <label>Kind <select id="skind"><option value="">all<option>chat<option>image<option>video</select></label>
+    <label>Kind <select id="skind"><option value="">all<option>chat<option>image<option>video<option>speech<option>transcription<option>music</select></label>
     <label class="wide">Find <input id="sfind" size="30" placeholder="name or repository"></label>
     <span class="push"><button class="btn" id="srefresh" type="button">Read again</button></span>
   </div>
@@ -233,7 +284,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clock = s => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
 // a thing's figures as terms and values (DESIGN.md: tables, not strings)
 const facts = pairs => el('dl', { className: 'facts' }, ...pairs.filter(p => p[1] != null && p[1] !== '').map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
-const KINDS = { chat: 'Chat', image: 'Pictures', video: 'Video' };
+const KINDS = { chat: 'Chat', image: 'Pictures', video: 'Video', speech: 'Speech', transcription: 'Transcription', music: 'Music' };
 const LIVE_RUN = s => ['running', 'starting', 'pulling', 'queued'].includes(s);
 let CFG = { model_port: 8000, nodes: '', pulse: '' };      // filled from /settings before anything is asked of the cluster
 const firstNode = () => CFG.nodes.split(',')[0];
@@ -300,7 +351,7 @@ async function pick(id) {
   run = runs.find(r => r.id === id) || null;
   const ids = [...$('channels').children];
   ids.forEach(b => { b.classList.remove('on'); b.querySelector('.pick').setAttribute('aria-pressed', false); });
-  for (const k of ['chat', 'image', 'video', 'other']) $(k).hidden = true;
+  for (const k of ['chat', 'image', 'video', 'speech', 'transcription', 'music', 'other']) $(k).hidden = true;
   $('t-work').textContent = run ? KINDS[run.serves] || 'Run' : 'Chat';
   if (!run) return;
   const mine = ids.find(b => b.dataset.id === run.id); if (mine) { mine.classList.add('on'); mine.querySelector('.pick').setAttribute('aria-pressed', true); }
@@ -308,6 +359,9 @@ async function pick(id) {
   if (!KINDS[run.serves]) { $('other').hidden = false; $('other').textContent = `This run serves ${run.serves}; the client has no form for it.`; return; }
   $(run.serves).hidden = false;
   if (run.serves === 'video') preset();
+  if (run.serves === 'speech') speechReady();
+  if (run.serves === 'transcription') transcriptionReady();
+  if (run.serves === 'music') musicReady();
 }
 
 // ── models: Spark Pulse's recipes that can run here, started through its API. A node's port holds one model, so
@@ -415,7 +469,10 @@ async function loadLibrary() {
   $('libcount').textContent = items.length ? `${items.length} kept, ${(items.reduce((a, e) => a + e.size, 0) / 2 ** 20).toFixed(0)} MB` : 'nothing kept yet';
   $('lib').replaceChildren(...items.map(e => {
     const src = '/keep/' + e.name, m = e.meta || {};
-    const media = e.name.endsWith('.mp4') ? el('video', { src, controls: true, loop: true, preload: 'metadata', playsInline: true }) : el('img', { src, loading: 'lazy', alt: m.prompt || '' });
+    const media = e.name.endsWith('.mp4') ? el('video', { src, controls: true, loop: true, preload: 'metadata', playsInline: true })
+      : e.name.endsWith('.wav') ? el('audio', { src, controls: true, preload: 'metadata' })
+      : e.name.endsWith('.txt') ? el('pre', { className: 'heard', textContent: m.text || '' })
+      : el('img', { src, loading: 'lazy', alt: m.prompt || '' });
     const del = el('button', { type: 'button', className: 'btn small', textContent: 'Delete' });
     del.onclick = async () => { if (del.textContent === 'Delete') { del.textContent = 'Delete for good'; return; } await fetch(src, { method: 'DELETE' }); loadLibrary(); };
     return el('figure', {}, media, facts([['Made', new Date(e.time * 1000).toLocaleString()], ['Took', m.took ? m.took + ' s' : ''], ['Model', m.model], ['Settings', m.what]]),
@@ -633,6 +690,141 @@ function renderJobs() {
   }));
 }
 setInterval(pollJobs, 5000);
+
+// ── speech: one request, the WAV comes back whole. Named voices are listed by the server; a model that only copies a
+//    voice (Qwen3-TTS Base) needs a short recording of it and the words said in it. ──
+const copiesOnly = () => /-Base\b/i.test(run.model);
+const wavSeconds = blob => new Promise(ok => { const a = new Audio(URL.createObjectURL(blob)); a.onloadedmetadata = () => ok(a.duration); a.onerror = () => ok(0); });
+async function speechReady() {
+  $('svoice').replaceChildren(el('option', { value: '', textContent: "model's default" }));
+  let voices = [];
+  try { const d = await (await fetch(run.base + '/v1/audio/voices')).json(); voices = (d.voices || d.data || (Array.isArray(d) ? d : [])).map(v => typeof v === 'string' ? v : v.id || v.name).filter(Boolean); } catch (e) {}
+  $('svoice').append(...voices.map(v => el('option', { value: v, textContent: v })));
+  if (voices.length && !copiesOnly()) $('svoice').value = voices[0];
+  $('svoice').disabled = copiesOnly();
+  $('snote').textContent = copiesOnly() ? 'This model only copies a voice: give it a recording of 3 to 10 seconds and the words said in it.'
+    : voices.length ? `${voices.length} voices on this server. A recording below makes it copy that voice instead, where the model can.` : 'The server lists no voices; it uses its own.';
+}
+$('sp').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  const text = $('stext').value, ref = $('sref').files[0];
+  if (copiesOnly() && !ref) return showErr($('sstatus2'), new Error('Give a recording of the voice to copy.'));
+  const body = { model: run.model, input: text, response_format: 'wav' };
+  if ($('slang').value) body.language = $('slang').value;
+  if ($('sinstr').value) body.instructions = $('sinstr').value;
+  if (ref) { body.ref_audio = await fileData(ref); if ($('sreftext').value) body.ref_text = $('sreftext').value; if (copiesOnly()) body.task_type = 'Base'; }
+  else if ($('svoice').value) body.voice = $('svoice').value;
+  $('sgo').disabled = true; $('sstatus2').textContent = 'Speaking…';
+  const t0 = performance.now();
+  try {
+    const r = await fetch(run.base + '/v1/audio/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+    const blob = await r.blob(), took = ((performance.now() - t0) / 1000).toFixed(1), len = await wavSeconds(blob);
+    const what = [body.language, ref ? 'voice copied from ' + ref.name : body.voice, body.instructions].filter(Boolean).join(', ');
+    const src = URL.createObjectURL(blob), name = `speech-${Date.now()}.wav`;
+    $('sout').prepend(el('figure', {}, el('audio', { src, controls: true }), facts([['Took', took + ' s'], ['Length', len ? len.toFixed(1) + ' s' : ''], ['Model', run.model], ['Settings', what]]),
+      el('p', { className: 'prompt', textContent: text }), el('div', { className: 'acts' }, el('a', { className: 'btn small', href: src, download: name, textContent: 'Save' }))));
+    keepBlob(name, blob, { kind: 'speech', model: run.model, prompt: text, took, what });
+    $('sstatus2').textContent = 'Done; it is also kept below.';
+  } catch (e) { showErr($('sstatus2'), e); }
+  $('sgo').disabled = false;
+};
+
+// ── transcription: a file, or a recording made here. Nemotron can also say who spoke when, through its chat API. ──
+let recorder = null, recorded = null;
+const tagsSpeakers = () => /Nemotron/i.test(run.model);
+function transcriptionReady() {
+  $('tspkbox').hidden = !tagsSpeakers();
+  const mic = !!(navigator.mediaDevices && window.MediaRecorder);
+  $('trec').disabled = !mic;
+  $('tnote').textContent = (mic ? '' : 'Recording needs the page over HTTPS or on localhost; a file works everywhere. ')
+    + (tagsSpeakers() ? '"Who said what" asks the model to mark each speaker.' : '');
+}
+$('trec').onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }), parts = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => parts.push(e.data);
+    recorder.onstop = () => { stream.getTracks().forEach(t => t.stop()); recorded = new Blob(parts, { type: recorder.mimeType }); recorder = null;
+      $('trec').textContent = 'Record again'; $('tstatus').textContent = 'Recorded. Transcribe it, or record again.'; $('tfile').value = ''; };
+    recorder.start(); $('trec').textContent = 'Stop recording'; $('tstatus').textContent = 'Recording…';
+  } catch (e) { showErr($('tstatus'), e); }
+};
+$('tfile').onchange = () => { recorded = null; };
+// "<spk:0> words <spk:1> words" -> one line per turn
+const turns = t => t.includes('<spk:') ? t.split(/<spk:(\d+)>/).slice(1).reduce((a, x, i, all) => i % 2 ? a : [...a, `Speaker ${+x + 1}: ${(all[i + 1] || '').trim()}`], []).filter(l => !/:\s*$/.test(l)).join('\n') : t;
+$('tf').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  const file = $('tfile').files[0] || (recorded && new File([recorded], 'recording.' + (recorded.type.includes('ogg') ? 'ogg' : 'webm'), { type: recorded.type }));
+  if (!file) return showErr($('tstatus'), new Error('Choose a recording or make one.'));
+  $('tgo').disabled = true; $('tstatus').textContent = 'Listening…';
+  const t0 = performance.now(), lang = $('tlang').value;
+  try {
+    let text;
+    if (tagsSpeakers() && $('tspk').checked) {
+      const prompt = 'Transcribe this audio with punctuation and capitalization. Write numbers in their standard written form. Put speaker tags <spk:0> <spk:1> <spk:2> <spk:3> on the transcription.';
+      const r = await fetch(run.base + '/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: run.model, temperature: 0, max_tokens: 4096,
+        chat_template_kwargs: { enable_thinking: false }, skip_special_tokens: false,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'audio_url', audio_url: { url: await fileData(file) } }] }] }) });
+      if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+      text = turns((await r.json()).choices[0].message.content || '');
+    } else {
+      const fd = new FormData(); fd.append('model', run.model); fd.append('file', file); if (lang) fd.append('language', lang);
+      const r = await fetch(run.base + '/v1/audio/transcriptions', { method: 'POST', body: fd });
+      if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+      text = turns((await r.json()).text || '');
+    }
+    const took = ((performance.now() - t0) / 1000).toFixed(1), len = await wavSeconds(file);
+    const what = [lang, $('tspk').checked && tagsSpeakers() ? 'speakers marked' : ''].filter(Boolean).join(', ');
+    $('tout').prepend(el('figure', {}, el('pre', { className: 'heard', textContent: text }),
+      facts([['Took', took + ' s'], ['Recording', len ? len.toFixed(1) + ' s' : file.name], ['Model', run.model], ['Settings', what]])));
+    keepBlob(`heard-${Date.now()}.txt`, new Blob([text], { type: 'text/plain' }), { kind: 'transcription', model: run.model, prompt: file.name, text, took, what });
+    $('tstatus').textContent = 'Done; the text is also kept below.';
+  } catch (e) { showErr($('tstatus'), e); }
+  $('tgo').disabled = false;
+};
+
+// ── music: on vLLM-Omni a song is one long request (lyrics as input, the description as instructions, 25 frames a
+//    second); on ACE-Step it is a job, started and then asked about until it is done. ──
+const isAce = () => run.engine === 'ace-step';
+function musicReady() {
+  $('mnote').textContent = isAce() ? 'ACE-Step: the first song also loads its models, about 80 s more; after that a 30 s song takes 10 to 15 s. Its planner may pick its own tempo.'
+    : 'MiniMax Music 3: about 4 minutes for 30 seconds. It never makes exactly the length asked for. Russian is not among its languages.';
+}
+async function aceSong(body, show) {
+  const post = (path, b) => fetch(`${run.base}/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then(async r => { if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 400)); return r.json(); });
+  const id = (await post('release_task', body)).data.task_id;
+  for (;;) {
+    await sleep(3000);
+    const d = (await post('query_result', { task_id_list: [id] })).data[0];
+    if (d.status === 2) throw new Error('ACE-Step could not make it: ' + String(d.result || d.error || 'no reason given').slice(0, 400));
+    if (d.status === 1) { const f = JSON.parse(d.result)[0].file; return fetch(run.base + '/' + f.replace(/^https?:\/\/[^/]+/, '').replace(/^\//, '')); }
+    show();
+  }
+}
+$('mf').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  const desc = $('mdesc').value, lyrics = $('mlyrics').value.trim(), sec = +$('msec').value || 30;
+  $('mgo').disabled = true; const t0 = performance.now(), expect = isAce() ? 100 : sec * 8;
+  const bar = el('progress', { max: 100 }), fig = el('figure', {}, bar, facts([['Model', run.model]]), el('p', { className: 'prompt', textContent: desc }));
+  $('mout').prepend(fig);
+  const show = () => { const s = (performance.now() - t0) / 1000; bar.value = Math.min(95, Math.round(100 * s / expect)); $('mstatus').textContent = `Making the song, ${clock(s)} of about ${clock(expect)}…`; };
+  const tick = setInterval(show, 1000); show();
+  try {
+    const r = isAce() ? await aceSong({ prompt: desc, lyrics: lyrics || '[Instrumental]', vocal_language: $('mlang').value, audio_duration: sec, inference_steps: 8, audio_format: 'wav', thinking: true, batch_size: 1 }, show)
+      : await fetch(run.base + '/v1/audio/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: run.model, input: lyrics || '[Intro]\n[Instrumental]\n[Outro]', instructions: desc, response_format: 'wav', max_new_tokens: sec * 25 }) });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+    const blob = await r.blob(), took = ((performance.now() - t0) / 1000).toFixed(1), len = await wavSeconds(blob);
+    const src = URL.createObjectURL(blob), name = `song-${Date.now()}.wav`, what = `${sec} s asked` + (lyrics ? ', ' + $('mlang').selectedOptions[0].text : ', instrumental');
+    fig.replaceChildren(el('audio', { src, controls: true }), facts([['Took', took + ' s'], ['Length', len ? len.toFixed(1) + ' s' : ''], ['Model', run.model], ['Settings', what]]),
+      el('p', { className: 'prompt', textContent: desc }), el('div', { className: 'acts' }, el('a', { className: 'btn small', href: src, download: name, textContent: 'Save' })));
+    keepBlob(name, blob, { kind: 'music', model: run.model, prompt: desc, took, what });
+    $('mstatus').textContent = 'Done; it is also kept below.';
+  } catch (e) { fig.remove(); showErr($('mstatus'), e); }
+  clearInterval(tick); $('mgo').disabled = false;
+};
 
 // ── cluster: the server samples Spark Pulse's /api/memory every few seconds and keeps an hour; the page asks for what is
 //    newer than it has. Small multiples: one chart per metric per node, the same scale across nodes for a metric. ──

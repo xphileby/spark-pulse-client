@@ -1,7 +1,8 @@
 # Spark Pulse Client
 
 A one-page web client for a GPU cluster run by [Spark Pulse](https://github.com/kharkevich-engineering-lab/spark-pulse).
-It asks Spark Pulse what is running, shows the right form for it (chat, pictures or video), and lets you start another
+It asks Spark Pulse what is running, shows the right form for it (chat, pictures, video,
+speech, transcription or music), and lets you start another
 model from a list of what the cluster can actually run, without opening the Spark Pulse console.
 
 It was built for a pair of NVIDIA DGX Spark (GB10) machines, but nothing in it is specific to that hardware: it talks to
@@ -24,7 +25,7 @@ The strip under the title shows every run Spark Pulse reports, one plate per run
 | red | it failed |
 
 Each plate names the run, what it serves and the nodes it occupies. Pick one, and the first tab becomes the form for
-its kind: **Chat**, **Pictures** or **Video**.
+its kind: **Chat**, **Pictures**, **Video**, **Speech**, **Transcription** or **Music**.
 
 **Stop** on a plate stops that run. The first click only arms it, and names any clip still being made on it, which
 would be lost; the second click stops it. With runs on different nodes at the same time (say, a chat model on one
@@ -71,11 +72,39 @@ Measured settings shipped with the page:
 | Wan 2.2 T2V/I2V-A14B on SGLang Diffusion | 832x480, 81 frames at 16 per second, 40 steps | about 29 minutes |
 | Wan 2.2 T2V-A14B on vLLM-Omni | 832x480, 5 seconds, 40 steps | about 51 minutes (vLLM-Omni makes 24 frames a second) |
 
-### Kept clips and pictures
+### Speech
+
+- `POST /v1/audio/speech` with `response_format: wav`; the WAV comes back whole and plays in the page.
+- **Voice:** the list comes from the server's `GET /v1/audio/voices` (Qwen3-TTS CustomVoice names its speakers).
+  **How to say it** goes as `instructions`; **Language** as the language's English name, as Qwen3-TTS reads it.
+- **Copy a voice:** give a recording of 3 to 10 seconds and the words said in it; they go as `ref_audio` (a data URL)
+  and `ref_text`. A model that only copies voices (Qwen3-TTS Base) is recognised by its name, its voice list is turned
+  off and the request carries `task_type: Base`.
+
+### Transcription
+
+- A file, or a recording made in the page (`MediaRecorder`). Browsers allow the microphone only on HTTPS or on
+  localhost, so on a plain `http://` address the **Record** button is off and a file is the way.
+- `POST /v1/audio/transcriptions` (multipart: `model`, `file`, `language`).
+- **Who said what** (shown for Nemotron 3.5 Transcribe): the recording goes to `/v1/chat/completions` as an
+  `audio_url` with the model card's prompt for speaker tags, and `<spk:N>` tags come back as lines
+  "Speaker 1: …", "Speaker 2: …".
+- The text is kept as a `.txt` beside the other results.
+
+### Music
+
+- **MiniMax Music 3 on vLLM-Omni:** one long request to `/v1/audio/speech`: the lyrics as `input`, the description as
+  `instructions`, the length as `max_new_tokens` at 25 a second. An empty lyrics field asks for an instrumental.
+- **ACE-Step 1.5 on its own engine:** a song is a job. `POST /release_task` (description, lyrics or
+  `[Instrumental]`, language sung, length, 8 steps, WAV), then `POST /query_result` every 3 seconds until it is done,
+  then the file it names. The first song also loads its models, about 80 seconds more.
+- Neither reports progress, so the bar follows the expected time.
+
+### Kept results
 
 An engine keeps its clips only while it runs; replace the model and they are gone. So the server keeps every finished
-clip and picture in a folder of its own (a Docker volume in the container setup), with what made it: model, settings,
-prompt, time taken. They are listed under **Kept clips and pictures**, playable after the model that made them is long
+clip, picture, recording and transcript in a folder of its own (a Docker volume in the container setup), with what made it: model, settings,
+prompt, time taken. They are listed under **Kept results**, playable after the model that made them is long
 gone, with **Save** and **Delete** (two clicks). The oldest are removed past a limit you set (400 files or 10 GiB by
 default).
 
@@ -163,17 +192,21 @@ What the server lets through is deliberately narrow:
 
 - to Spark Pulse: reading runs, recipes, nodes, run logs and where a model's weights are; starting a recipe; stopping
   one run. Nothing else in its API (settings, downloads, deleting models) is reachable through the page;
-- to the nodes: only `/v1/...` on the nodes listed in the settings;
+- to the nodes: only `/v1/...` on the nodes listed in the settings, plus ACE-Step's two job calls, `/release_task`
+  and `/query_result`;
 - kept media names are checked against a strict pattern, so a request cannot reach outside the folder.
 
 ## Compatibility
 
 | Needs | Tested with |
 |---|---|
-| Spark Pulse with `serves` on recipes and runs | Spark Pulse 2.8 with the image and video kinds, and its `next` branch |
+| Spark Pulse with `serves` on recipes and runs | Spark Pulse 2.8 with the image and video kinds; speech, transcription and music need its `next` branch |
 | Chat: an OpenAI-compatible `/v1/chat/completions` with streaming | vLLM, TensorFold |
 | Pictures: `/v1/images/generations` and `/v1/images/edits` | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
 | Video: `/v1/videos` jobs | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
+| Speech: `/v1/audio/speech`, `/v1/audio/voices` | vLLM-Omni 0.34.0 (Qwen3-TTS, VoxCPM2) |
+| Transcription: `/v1/audio/transcriptions`; speaker tags through `/v1/chat/completions` | vLLM (Whisper, Qwen3-ASR, Nemotron 3.5 Transcribe) |
+| Music: `/v1/audio/speech` on vLLM-Omni; jobs on ACE-Step's API server | vLLM-Omni 0.34.0 (MiniMax Music 3), ACE-Step 1.5 |
 | Browser | current Chrome and Edge; the page uses no framework |
 
 ## How it is built
