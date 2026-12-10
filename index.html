@@ -234,7 +234,7 @@
 
 <section id="p-models" role="tabpanel" aria-labelledby="t-models" hidden>
   <div class="fields" style="margin-top:0">
-    <label>Kind <select id="skind"><option value="">all<option>chat<option>image<option>video<option>speech<option>transcription<option>music</select></label>
+    <label>Kind <select id="skind"><option value="">all kinds</select></label>
     <label class="wide">Find <input id="sfind" size="30" placeholder="name or repository"></label>
     <span class="push"><button class="btn" id="srefresh" type="button">Read again</button></span>
   </div>
@@ -285,6 +285,7 @@ const clock = s => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(
 // a thing's figures as terms and values (DESIGN.md: tables, not strings)
 const facts = pairs => el('dl', { className: 'facts' }, ...pairs.filter(p => p[1] != null && p[1] !== '').map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
 const KINDS = { chat: 'Chat', image: 'Pictures', video: 'Video', speech: 'Speech', transcription: 'Transcription', music: 'Music' };
+const KIND_ORDER = ['chat', 'embedding', 'image', 'video', 'speech', 'transcription', 'music'];
 const LIVE_RUN = s => ['running', 'starting', 'pulling', 'queued'].includes(s);
 let CFG = { model_port: 8000, nodes: '', pulse: '' };      // filled from /settings before anything is asked of the cluster
 const firstNode = () => CFG.nodes.split(',')[0];
@@ -392,7 +393,16 @@ async function loadRecipes() {
     const models = [...new Set(recipes.map(r => r.model).filter(Boolean))];
     held = Object.fromEntries(await Promise.all(models.map(async m => [m, await whoHolds(m)])));
   } catch (e) { return say('Could not read recipes from Spark Pulse: ' + e.message, true); }
-  say(''); renderRecipes();
+  say(''); kindOptions(); renderRecipes();
+}
+// The kind filter offers only the kinds the recipes have, each with its count; a kind this page does not know comes last, as named.
+function kindOptions() {
+  const count = {}, pick = $('skind').value;
+  for (const r of recipes) { const k = r.serves || 'chat'; count[k] = (count[k] || 0) + 1; }
+  const kinds = Object.keys(count).sort((a, b) => ((KIND_ORDER.indexOf(a) + 1) || 99) - ((KIND_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b));
+  $('skind').replaceChildren(el('option', { value: '', textContent: `all kinds (${recipes.length})` }),
+    ...kinds.map(k => el('option', { value: k, textContent: `${k} (${count[k]})` })));
+  $('skind').value = count[pick] ? pick : '';
 }
 // Where a recipe can start: {nodes: [addresses], choice: [addresses to choose among]} or {why: 'reason it cannot'}.
 function placement(r) {
