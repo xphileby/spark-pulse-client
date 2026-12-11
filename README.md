@@ -2,7 +2,7 @@
 
 A one-page web client for a GPU cluster run by [Spark Pulse](https://github.com/kharkevich-engineering-lab/spark-pulse).
 It asks Spark Pulse what is running, shows the right form for it (chat, pictures, video,
-speech, transcription or music), and lets you start another
+speech, transcription, music or decisions), and lets you start another
 model from a list of what the cluster can actually run, without opening the Spark Pulse console.
 
 It was built for a pair of NVIDIA DGX Spark (GB10) machines, but nothing in it is specific to that hardware: it talks to
@@ -25,7 +25,7 @@ The strip under the title shows every run Spark Pulse reports, one plate per run
 | red | it failed |
 
 Each plate names the run, what it serves and the nodes it occupies. Pick one, and the first tab becomes the form for
-its kind: **Chat**, **Pictures**, **Video**, **Speech**, **Transcription** or **Music**.
+its kind: **Chat**, **Pictures**, **Video**, **Speech**, **Transcription**, **Music** or **Decision**.
 
 **Stop** on a plate stops that run. The first click only arms it, and names any clip still being made on it, which
 would be lost; the second click stops it. With runs on different nodes at the same time (say, a chat model on one
@@ -99,6 +99,21 @@ Measured settings shipped with the page:
   `[Instrumental]`, language sung, length, 8 steps, WAV), then `POST /query_result` every 3 seconds until it is done,
   then the file it names. The first song also loads its models, about 80 seconds more.
 - Neither reports progress, so the bar follows the expected time.
+
+### Decision
+
+A System 1 model answers small typed questions about one state with probabilities, without generating text.
+
+- One request to `POST /v1/systemone` with Jev's body: `state` (text, or JSON when the field starts with `{` or `[`)
+  and `questions`, each `choice` (options, separated by commas), `yes / no` (`noul`: the probability that a claim is
+  true) or `score` (levels written low to high).
+- Each answer is drawn as bars with the percentage; the most likely option is marked. The time of the whole request is
+  shown, since asking several questions at once is the point of these models.
+- **Laya:** a checkpoint can be chosen (`english`, `multilingual`, `typed-decisions`, or by language). Write a yes / no
+  question as a claim ("The review is positive."); asked as a question it answers no to everything. Its server applies
+  its authors' calibration.
+- **Clef-Flash on SGLang:** calibrated as it is; no checkpoint to choose.
+- The questions and answers are kept as text with the other results.
 
 ### Kept results
 
@@ -200,13 +215,14 @@ What the server lets through is deliberately narrow:
 
 | Needs | Tested with |
 |---|---|
-| Spark Pulse with `serves` on recipes and runs | Spark Pulse 2.8 with the image and video kinds; speech, transcription and music need its `next` branch |
+| Spark Pulse with `serves` on recipes and runs | Spark Pulse 2.8 with the image and video kinds; speech, transcription, music and decision need its `next` branch |
 | Chat: an OpenAI-compatible `/v1/chat/completions` with streaming | vLLM, TensorFold |
 | Pictures: `/v1/images/generations` and `/v1/images/edits` | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
 | Video: `/v1/videos` jobs | SGLang Diffusion 1.0.0, vLLM-Omni 0.34.0 |
 | Speech: `/v1/audio/speech`, `/v1/audio/voices` | vLLM-Omni 0.34.0 (Qwen3-TTS, VoxCPM2) |
 | Transcription: `/v1/audio/transcriptions`; speaker tags through `/v1/chat/completions` | vLLM (Whisper, Qwen3-ASR, Nemotron 3.5 Transcribe) |
 | Music: `/v1/audio/speech` on vLLM-Omni; jobs on ACE-Step's API server | vLLM-Omni 0.34.0 (MiniMax Music 3), ACE-Step 1.5 |
+| Decision: `/v1/systemone` (Jev's body) | SGLang 1.0.0 (Clef-Flash), Laya 0.6.0 |
 | Browser | current Chrome and Edge; the page uses no framework |
 
 ## How it is built

@@ -7,7 +7,7 @@ Serves index.html and passes three things through, so the browser needs no CORS:
                                   recipe and DELETE /pulse/deployments/<id> to stop a run
   /pulse/recipes, /pulse/nodes    GET only: what can be started, and on which machines
   /pulse/models/<id>/presence     GET only: which nodes hold a model's weights
-  /node/<host>/<port>/v1/...      to that node's model API; <host> must be one of NODES. Also .../release_task and
+  /node/<host>/<port>/v1/...      to that node's model API (a decision model's /v1/systemone too); <host> must be one of NODES. Also .../release_task and
                                   .../query_result, the two calls of ACE-Step's song jobs, which sit outside /v1
 It also keeps finished clips, pictures, recordings and transcripts under /keep (a folder on this machine), because an
 engine forgets its results when another model replaces it.
@@ -221,6 +221,8 @@ def demo():
     assert target('POST', '/node/127.0.0.1/8001/query_result') and target('GET', '/node/127.0.0.1/8001/v1/audio?path=/a.wav')
     assert target('POST', '/node/127.0.0.1/8001/release_task/x') is None and target('GET', '/node/127.0.0.1/8001/health') is None
     assert NAME.fullmatch('speech-1.wav') and NAME.fullmatch('heard-1.txt') and not NAME.fullmatch('x.wav.json')
+    assert target('POST', '/node/127.0.0.1/8020/v1/systemone') == 'http://127.0.0.1:8020/v1/systemone'   # a decision model's questions
+    assert NAME.fullmatch('decision-1.txt')
     json.dump({'keep_files': '2', 'pulse': 'http://10.1.2.3:9000/', 'nodes': '10.1.2.4'}, open(os.path.join(KEEP, 'settings.json'), 'w'))
     assert settings()['keep_files'] == 2 and target('GET', '/pulse/nodes') == 'http://10.1.2.3:9000/api/nodes'
     assert target('GET', '/node/10.1.2.4/8000/v1/models') and target('GET', '/node/127.0.0.1/8000/v1/models') is None

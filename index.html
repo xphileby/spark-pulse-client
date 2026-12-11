@@ -66,6 +66,13 @@
   .fields label.check { display: flex; align-items: center; padding-bottom: 8px; color: var(--pine); font-size: 14px; }
   .fields label.check input { width: auto; }
   .fields .push { margin-left: auto; display: flex; gap: 8px; }
+  .dq { display: grid; grid-template-columns: 112px 1fr 1fr auto; gap: 8px; align-items: center; margin: 8px 0; }
+  .dq input, .dq select { width: 100%; box-sizing: border-box; color: var(--pine); }
+  .bars { display: grid; grid-template-columns: minmax(80px, max-content) 1fr 56px; gap: 4px 10px; align-items: center; margin: 6px 0 12px; font-size: 14px; }
+  .bars .track { height: 10px; background: var(--mist); border: 1px solid var(--line); border-radius: 2px; }
+  .bars .fill { height: 100%; background: var(--trace); }
+  .bars .fill.top { background: var(--brass); }
+  .bars .pct { font: 12.5px var(--din); font-variant-numeric: tabular-nums; text-align: right; }
 
   /* chat */
   #log { display: grid; gap: 12px; margin-bottom: 12px; }
@@ -224,6 +231,21 @@
     <div id="mout" class="grid"></div>
   </div>
 
+  <div id="decision" hidden>
+    <form id="df">
+      <textarea id="dstate" placeholder="State: the text or JSON the questions are about" aria-label="State" required></textarea>
+      <div id="dqs"></div>
+      <div class="fields">
+        <span><button class="btn" id="dadd" type="button">Add a question</button></span>
+        <label id="dmodelbox" hidden>Checkpoint <select id="dmodel"><option value="">by language<option>english<option>multilingual<option>typed-decisions</select></label>
+        <span class="push"><button class="btn go" id="dgo">Ask</button></span>
+      </div>
+      <p id="dnote" class="hint"></p>
+    </form>
+    <div id="dstatus" class="line"></div>
+    <div id="dout" class="grid"></div>
+  </div>
+
   <p id="other" hidden class="hint"></p>
 
   <section id="library">
@@ -284,8 +306,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const clock = s => `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
 // a thing's figures as terms and values (DESIGN.md: tables, not strings)
 const facts = pairs => el('dl', { className: 'facts' }, ...pairs.filter(p => p[1] != null && p[1] !== '').map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
-const KINDS = { chat: 'Chat', image: 'Pictures', video: 'Video', speech: 'Speech', transcription: 'Transcription', music: 'Music' };
-const KIND_ORDER = ['chat', 'embedding', 'image', 'video', 'speech', 'transcription', 'music'];
+const KINDS = { chat: 'Chat', image: 'Pictures', video: 'Video', speech: 'Speech', transcription: 'Transcription', music: 'Music', decision: 'Decision' };
+const KIND_ORDER = ['chat', 'embedding', 'decision', 'image', 'video', 'speech', 'transcription', 'music'];
 const LIVE_RUN = s => ['running', 'starting', 'pulling', 'queued'].includes(s);
 let CFG = { model_port: 8000, nodes: '', pulse: '' };      // filled from /settings before anything is asked of the cluster
 const firstNode = () => CFG.nodes.split(',')[0];
@@ -352,7 +374,7 @@ async function pick(id) {
   run = runs.find(r => r.id === id) || null;
   const ids = [...$('channels').children];
   ids.forEach(b => { b.classList.remove('on'); b.querySelector('.pick').setAttribute('aria-pressed', false); });
-  for (const k of ['chat', 'image', 'video', 'speech', 'transcription', 'music', 'other']) $(k).hidden = true;
+  for (const k of ['chat', 'image', 'video', 'speech', 'transcription', 'music', 'decision', 'other']) $(k).hidden = true;
   $('t-work').textContent = run ? KINDS[run.serves] || 'Run' : 'Chat';
   if (!run) return;
   const mine = ids.find(b => b.dataset.id === run.id); if (mine) { mine.classList.add('on'); mine.querySelector('.pick').setAttribute('aria-pressed', true); }
@@ -363,6 +385,7 @@ async function pick(id) {
   if (run.serves === 'speech') speechReady();
   if (run.serves === 'transcription') transcriptionReady();
   if (run.serves === 'music') musicReady();
+  if (run.serves === 'decision') decisionReady();
 }
 
 // ── models: Spark Pulse's recipes that can run here, started through its API. A node's port holds one model, so
@@ -834,6 +857,85 @@ $('mf').onsubmit = async ev => {
     $('mstatus').textContent = 'Done; it is also kept below.';
   } catch (e) { fig.remove(); showErr($('mstatus'), e); }
   clearInterval(tick); $('mgo').disabled = false;
+};
+
+// ── decision: a System 1 model answers typed questions about one state with probabilities, in one request
+//    (Jev's body on /v1/systemone); nothing is generated. choice picks among options, noul is the probability that a
+//    claim is true, score places the state on a scale of levels written low to high. ──
+const isLaya = () => String(run.engine || '').startsWith('laya');
+const DQ_HINT = { choice: 'options, separated by commas', noul: '', score: 'levels from low to high, separated by commas' };
+function dqRow(type = 'choice', text = '', opts = '') {
+  const t = el('select', { ariaLabel: 'Question type' }, ...['choice', 'noul', 'score'].map(v => el('option', { value: v, textContent: v === 'noul' ? 'yes / no' : v })));
+  const q = el('input', { ariaLabel: 'Question', value: text, placeholder: 'the question, or for yes / no a claim to judge' });
+  const o = el('input', { ariaLabel: 'Options', value: opts });
+  const x = el('button', { type: 'button', className: 'btn small', textContent: 'Remove', onclick: () => row.remove() });
+  const row = el('div', { className: 'dq' }, t, q, o, x);
+  const sync = () => { o.hidden = t.value === 'noul'; o.placeholder = DQ_HINT[t.value]; };
+  t.value = type; t.onchange = sync; sync();
+  return row;
+}
+const dqSplit = v => v.split(',').map(x => x.trim()).filter(Boolean);
+function decisionReady() {
+  $('dmodelbox').hidden = !isLaya();
+  $('dnote').textContent = isLaya()
+    ? 'Laya: write a yes / no question as a claim ("The review is positive."), not as a question; asked "Is it positive?" it answers no to everything. Its probabilities are calibrated by its own server.'
+    : 'Clef-Flash: calibrated out of the box. Ten questions about one state cost about twice one.';
+  if (!$('dqs').children.length) $('dqs').append(
+    dqRow('choice', 'Which team should take this ticket?', 'billing, technical support, delivery'),
+    dqRow('noul', 'The customer asks for a refund.'),
+    dqRow('score', 'How urgent is it?', 'low, normal, high, critical'));
+}
+$('dadd').onclick = () => $('dqs').append(dqRow());
+// The answer as [label, probability] pairs in the question's order, whatever shape the server used for it.
+function dqProbs(q, ans) {
+  if (q.type === 'noul') {
+    let p = typeof ans === 'number' ? ans : null;
+    for (const k of ['noul', 'probability', 'value', 'true', 'p']) if (p == null && ans && typeof ans[k] === 'number') p = ans[k];
+    if (p == null && ans && ans.probabilities) p = ans.probabilities.true ?? ans.probabilities.yes;
+    return [['true', p ?? 0], ['false', 1 - (p ?? 0)]];
+  }
+  const pr = (ans && ans.probabilities) || {};
+  const pairs = q.type === 'choice' ? Object.entries(q.criteria).map(([k, label]) => [label, pr[k] ?? pr[label] ?? 0])
+    : q.criteria.map((label, i) => [label, pr[i] ?? pr[String(i)] ?? pr[label] ?? 0]);
+  const total = pairs.reduce((a, [, v]) => a + v, 0) || 1;
+  return pairs.map(([l, v]) => [l, v / total]);
+}
+function bars(pairs) {
+  const top = Math.max(...pairs.map(p => p[1]));
+  return el('div', { className: 'bars' }, ...pairs.flatMap(([label, p]) => [el('span', { textContent: label }),
+    el('div', { className: 'track' }, el('div', { className: 'fill' + (p === top ? ' top' : ''), style: `width:${(100 * p).toFixed(1)}%` })),
+    el('span', { className: 'pct', textContent: (100 * p).toFixed(1) + '%' })]));
+}
+$('df').onsubmit = async ev => {
+  ev.preventDefault(); if (!run) return;
+  let state = $('dstate').value.trim(); try { if (/^[[{]/.test(state)) state = JSON.parse(state); } catch (e) {}
+  const questions = {}, asked = [];
+  [...$('dqs').children].forEach((row, i) => {
+    const [t, q, o] = row.querySelectorAll('select, input'), text = q.value.trim(); if (!text) return;
+    const item = { type: t.value, instructions: text };
+    if (t.value === 'choice') item.criteria = Object.fromEntries(dqSplit(o.value).map((v, k) => ['o' + k, v]));
+    if (t.value === 'score') item.criteria = dqSplit(o.value);
+    if (t.value !== 'noul' && Object.keys(item.criteria).length < 2) return;
+    questions['q' + i] = item; asked.push(['q' + i, item]);
+  });
+  if (!asked.length) return $('dstatus').textContent = 'Write at least one question (a choice or a score needs two options).';
+  const body = { state, questions }, model = isLaya() ? $('dmodel').value : run.model;
+  if (model) body.model = model;
+  $('dgo').disabled = true; $('dstatus').textContent = 'Asking…'; const t0 = performance.now();
+  try {
+    const r = await fetch(run.base + '/v1/systemone', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 600));
+    const d = await r.json(), ms = Math.round(performance.now() - t0), answers = d.answers || d;
+    const parts = asked.map(([k, q]) => [q, dqProbs(q, answers[k])]);
+    const text = parts.map(([q, pairs]) => q.instructions + '\n' + pairs.map(([l, p]) => `  ${l}: ${(100 * p).toFixed(1)}%`).join('\n')).join('\n\n');
+    const stateText = typeof state === 'string' ? state : JSON.stringify(state);
+    $('dout').prepend(el('figure', {}, el('p', { className: 'prompt', textContent: stateText.slice(0, 300) }),
+      ...parts.flatMap(([q, pairs]) => [el('b', { textContent: q.instructions }), bars(pairs)]),
+      facts([['Took', ms + ' ms'], ['Questions', String(asked.length)], ['Model', model || run.model]])));
+    keepBlob(`decision-${Date.now()}.txt`, new Blob([text], { type: 'text/plain' }), { kind: 'decision', model: model || run.model, prompt: stateText.slice(0, 500), text, took: (ms / 1000).toFixed(2), what: asked.length + ' questions' });
+    $('dstatus').textContent = `${asked.length} answered in ${ms} ms; also kept below.`;
+  } catch (e) { showErr($('dstatus'), e); }
+  $('dgo').disabled = false;
 };
 
 // ── cluster: the server samples Spark Pulse's /api/memory every few seconds and keeps an hour; the page asks for what is
