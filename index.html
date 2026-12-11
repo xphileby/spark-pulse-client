@@ -119,6 +119,7 @@
   .chart .cross { stroke: var(--brass); stroke-width: 1; } .chart .dot { fill: var(--trace); stroke: var(--mist); stroke-width: 2; }
   .meter { height: 8px; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin-top: 6px; }
   .meter i { display: block; height: 100%; background: var(--trace); }
+.dhead { font-size: 15px; margin: 16px 0 6px; }
 </style>
 <div class="page">
 <h1>Spark Pulse Client</h1>
@@ -233,7 +234,15 @@
 
   <div id="decision" hidden>
     <form id="df">
-      <textarea id="dstate" placeholder="State: the text or JSON the questions are about" aria-label="State" required></textarea>
+      <div class="fields" style="margin-top:0">
+        <h3 class="dhead">1. What the model judges</h3>
+        <label class="push">Example <select id="dex"><option value="">pick one to fill the form</select></label>
+      </div>
+      <textarea id="dstate" placeholder="Paste or type the text (or JSON) the questions are about: a ticket, a review, a message…" aria-label="State" required></textarea>
+      <h3 class="dhead">2. Questions about it</h3>
+      <p class="hint">Type each question straight into a row; nothing to copy or build. <b>choice</b>: pick one of the options you list.
+        <b>yes / no</b>: how likely a claim about the text is true. <b>score</b>: place the text on the levels you list, low to high.
+        All rows go in one request when you press Ask.</p>
       <div id="dqs"></div>
       <div class="fields">
         <span><button class="btn" id="dadd" type="button">Add a question</button></span>
@@ -870,7 +879,7 @@ function dqRow(type = 'choice', text = '', opts = '') {
   const o = el('input', { ariaLabel: 'Options', value: opts });
   const x = el('button', { type: 'button', className: 'btn small', textContent: 'Remove', onclick: () => row.remove() });
   const row = el('div', { className: 'dq' }, t, q, o, x);
-  const sync = () => { o.hidden = t.value === 'noul'; o.placeholder = DQ_HINT[t.value]; };
+  const sync = () => { const yn = t.value === 'noul'; o.disabled = yn; o.style.visibility = yn ? 'hidden' : ''; o.placeholder = DQ_HINT[t.value]; };
   t.value = type; t.onchange = sync; sync();
   return row;
 }
@@ -886,6 +895,25 @@ function decisionReady() {
     dqRow('score', 'How urgent is it?', 'low, normal, high, critical'));
 }
 $('dadd').onclick = () => $('dqs').append(dqRow());
+// Ready-made forms, so the shape of a request is visible before writing one's own.
+const DEXAMPLES = {
+  'Support ticket': ['Order 4417 arrived broken. I was charged twice. Please send my money back today.',
+    [['choice', 'Which team should take this ticket?', 'billing, technical support, delivery'], ['noul', 'The customer asks for a refund.'],
+     ['score', 'How urgent is it?', 'low, normal, high, critical']]],
+  'Product review': ['The battery lasts two days and the screen is sharp, but the speaker crackles at high volume.',
+    [['noul', 'The review is positive overall.'], ['choice', 'What does the reviewer complain about?', 'battery, screen, speaker, price'],
+     ['score', 'How many stars would this review give?', '1, 2, 3, 4, 5']]],
+  'Сообщение по-русски': ['Здравствуйте! Третий день не работает интернет, мастер так и не пришёл. Если завтра не почините, расторгну договор.',
+    [['choice', 'Какой отдел должен ответить?', 'техподдержка, продажи, бухгалтерия'], ['noul', 'Клиент угрожает уйти.'],
+     ['score', 'Насколько клиент недоволен?', 'спокоен, недоволен, зол, в ярости']]],
+};
+$('dex').append(...Object.keys(DEXAMPLES).map(k => el('option', { value: k, textContent: k })));
+$('dex').onchange = () => {
+  const ex = DEXAMPLES[$('dex').value]; if (!ex) return;
+  $('dstate').value = ex[0]; $('dqs').replaceChildren(...ex[1].map(q => dqRow(...q)));
+  if (isLaya() && /[а-яё]/i.test(ex[0])) $('dmodel').value = 'multilingual';
+  $('dex').value = '';
+};
 // The answer as [label, probability] pairs in the question's order, whatever shape the server used for it.
 function dqProbs(q, ans) {
   if (q.type === 'noul') {
