@@ -120,6 +120,8 @@
   .meter { height: 8px; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin-top: 6px; }
   .meter i { display: block; height: 100%; background: var(--trace); }
 .dhead { font-size: 15px; margin: 16px 0 6px; }
+#shead th[data-sort]::after { content: attr(data-arrow); font-size: 9px; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 </style>
 <div class="page">
 <h1>Spark Pulse Client</h1>
@@ -271,7 +273,7 @@
   </div>
   <div id="sstatus" class="line"></div>
   <div class="scroll"><table>
-    <thead><tr><th>Model</th><th>Kind</th><th>Engine</th><th>Runs on</th><th></th></tr></thead>
+    <thead id="shead"><tr><th data-sort="name">Model</th><th data-sort="kind">Kind</th><th data-sort="engine">Engine</th><th data-sort="disk" class="num" title="Download size on disk, from the Hugging Face file list; not the memory a run takes">Disk size</th><th>Runs on</th><th></th></tr></thead>
     <tbody id="slist"></tbody>
   </table></div>
 </section>
@@ -447,9 +449,37 @@ function placement(r) {
   const on = has ? nodes.map(n => n.address).filter(a => has.has(a)) : nodes.map(n => n.address);
   return on.length ? { nodes: [on[0]], choice: on } : { why: 'weights are not on any node' };
 }
+// Sorting by a click on a column's title: up, down, then the order Spark Pulse gave; an unknown value stays last.
+let sortBy = null;   // {key, dir: 1 | -1}
+const SORT_VALUE = { name: r => r.name, kind: r => r.serves || 'chat', engine: r => r.engine + (r.variant ? '/' + r.variant : ''), disk: r => r.download_bytes || null };
+function sortRecipes(list) {
+  if (!sortBy) return list;
+  const value = SORT_VALUE[sortBy.key];
+  return list.map((r, i) => [r, i, value(r)]).sort((a, b) => {
+    const ma = a[2] == null || a[2] === '', mb = b[2] == null || b[2] === '';
+    if (ma || mb) return ma === mb ? a[1] - b[1] : ma ? 1 : -1;
+    const c = typeof a[2] === 'number' && typeof b[2] === 'number' ? a[2] - b[2] : String(a[2]).localeCompare(String(b[2]), undefined, { numeric: true, sensitivity: 'base' });
+    return sortBy.dir * c || a[1] - b[1];
+  }).map(e => e[0]);
+}
+document.querySelectorAll('#shead th[data-sort]').forEach(th => {
+  th.tabIndex = 0; th.style.cursor = 'pointer';
+  const go = () => {
+    const key = th.dataset.sort;
+    sortBy = !sortBy || sortBy.key !== key ? { key, dir: 1 } : sortBy.dir === 1 ? { key, dir: -1 } : null;
+    document.querySelectorAll('#shead th[data-sort]').forEach(h => {
+      const on = sortBy && sortBy.key === h.dataset.sort;
+      h.setAttribute('aria-sort', on ? (sortBy.dir === 1 ? 'ascending' : 'descending') : 'none');
+      h.dataset.arrow = on ? (sortBy.dir === 1 ? ' ▲' : ' ▼') : '';
+    });
+    renderRecipes();
+  };
+  th.onclick = go; th.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+});
+const diskGb = b => b ? '≈ ' + (b / 1e9).toFixed(1) + ' GB' : '—';
 function renderRecipes() {
   const kind = $('skind').value, q = $('sfind').value.trim().toLowerCase();
-  const shown = recipes.filter(r => (!kind || (r.serves || 'chat') === kind) && (!q || (r.name + ' ' + r.model + ' ' + r.id).toLowerCase().includes(q)));
+  const shown = sortRecipes(recipes.filter(r => (!kind || (r.serves || 'chat') === kind) && (!q || (r.name + ' ' + r.model + ' ' + r.id).toLowerCase().includes(q))));
   $('slist').replaceChildren(...(shown.length ? shown.map(r => {
     const p = placement(r), b = el('button', { type: 'button', className: 'btn small', textContent: 'Start', disabled: !!p.why });
     let where;
@@ -459,8 +489,10 @@ function renderRecipes() {
     else where = el('span', { textContent: nodeName(p.nodes[0]) });
     b.onclick = () => startRecipe(r, b, twoNodes(r) ? p.nodes : [where.value || p.nodes[0]]);
     return el('tr', { className: p.why ? 'off' : '' }, el('td', { className: 'name' }, el('b', { textContent: r.name }), el('small', { textContent: r.model })),
-      el('td', { textContent: r.serves || 'chat' }), el('td', { textContent: r.engine + (r.variant ? '/' + r.variant : '') }), el('td', {}, where), el('td', {}, b));
-  }) : [el('tr', { className: 'off' }, el('td', { colSpan: 5, textContent: 'No recipe matches.' }))]));
+      el('td', { textContent: r.serves || 'chat' }), el('td', { textContent: r.engine + (r.variant ? '/' + r.variant : '') }),
+      el('td', { className: 'num', textContent: diskGb(r.download_bytes), title: (r.download_parts || []).map(p => `${p.role}: ${p.repo} ${diskGb(p.bytes)}`).join('\n') }),
+      el('td', {}, where), el('td', {}, b));
+  }) : [el('tr', { className: 'off' }, el('td', { colSpan: 6, textContent: 'No recipe matches.' }))]));
 }
 $('skind').onchange = $('sfind').oninput = renderRecipes;
 $('srefresh').onclick = loadRecipes;

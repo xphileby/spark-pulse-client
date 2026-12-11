@@ -125,8 +125,10 @@ default).
 
 ### Models tab: start another model
 
-A table of Spark Pulse's recipes that can run on this cluster, filtered by kind and searchable, with where each one
-would run:
+A table of Spark Pulse's recipes that can run on this cluster, filtered by kind and searchable. A click on a column's
+title sorts by it (again for the other way, a third time for Spark Pulse's order). **Disk size** is what a run downloads
+(the model's weight files, plus a draft model or vision projector the recipe names), as Spark Pulse reads it off the
+Hugging Face file list; a Spark Pulse that does not report it shows "—". Each row also says where it would run:
 
 - **Whole cluster** for a recipe that needs two or more nodes.
 - **A node to choose** for a one-node recipe, offering only the nodes that hold its weights.
